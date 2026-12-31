@@ -3,7 +3,7 @@ import type { UserEvent } from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { clock } from '../../src/lib/format'
 import { ago, execution, fakeApi, history, noApi } from './fakeApi'
-import { onSource, renderAt, titled, toastSays } from './render'
+import { onSource, renderAt, renderPipelines, titled, toastSays } from './render'
 
 const section = (name: string) => screen.getByRole('heading', { name, level: 3 }).closest('section')!
 /** The small form under Pause, over the pipeline's own panel. */
@@ -223,9 +223,7 @@ describe('The last run of a pipeline in its panel', () => {
 
   it('is not said to be none when the runs cannot be read', async () => {
     const api = fakeApi()
-    const { router } = await renderAt('/pipelines')
-    await onSource('live')
-    await screen.findByText('enrich_users')
+    const { router } = await renderPipelines('live')
     api.db.executions = []
     api.fail('GET', /^\/executions\/page$/, 502, { detail: 'The manager is unavailable' })
     await act(async () => router.navigate('/pipelines/enrich_users'))
@@ -294,8 +292,8 @@ describe('A run that waited before it began', () => {
     const api = fakeApi()
     const [created, began] = [ago(20), ago(10)]
     api.db.executions = [execution({ execution_id: 'e-waited', state: 'completed', created_at: created, started_at: began, completed_at: ago(9) })]
-    await renderAt('/pipelines/orders_sync')
-    await onSource('live')
+    const { router } = await renderPipelines('live')
+    await act(async () => router.navigate('/pipelines/orders_sync'))
     await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('A run takes1m 00s'))
     expect(screen.getByRole('dialog')).toHaveTextContent('Last run10 min ago')
     // The list of pipelines, behind the panel.

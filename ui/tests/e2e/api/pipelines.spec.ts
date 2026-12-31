@@ -1,11 +1,11 @@
 import type { Page } from '@playwright/test'
 import { ago, execution, history, listedPipeline, pipelineHistory, type FakeApi } from '../../fake/api'
-import { expect, open, pick, test, titled } from '../fixtures'
+import { expect, open, openPipelines, pick, test, titled } from '../fixtures'
 
 const row = (page: Page, name: string) => page.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) })
 const names = (page: Page) => page.locator('.pipeline-row').getByRole('link').filter({ hasNotText: 'Run' })
 const state = (page: Page, name: RegExp) => page.getByRole('group', { name: 'State' }).getByRole('button', { name })
-const folder = (page: Page, name: string) => page.getByRole('button', { name: new RegExp(`^${name}/, `) })
+const folder = (page: Page, name: string) => page.getByRole('button', { name: new RegExp(`^${name}, `) })
 const search = (page: Page) => page.getByRole('textbox', { name: 'Filter pipelines' })
 
 /** Six pipelines in three folders: failing, running, paused, completed and two never run. */
@@ -34,10 +34,10 @@ function catalog(api: FakeApi) {
 test('lists what the API registered, by folder, with the last and the next run of each', async ({ page, api, server }) => {
   api.db.executions = api.db.executions.filter((e) => e.pipeline_name !== 'enrich_users')
   api.db.schedules[0].next_run_at = ago(-3 * 60 - 0.5)
-  await open(page, '/pipelines', server)
+  await openPipelines(page, server)
   await titled(page, 'Pipelines')
   await expect(page.getByText('2 in 2 folders')).toBeVisible()
-  await expect(row(page, 'orders_sync')).toContainText('Orders from the shop database to Kafka')
+  await expect(row(page, 'orders_sync')).not.toContainText('Orders from the shop database to Kafka')
   await expect(row(page, 'orders_sync')).toContainText(/Running\s*5 min ago/)
   await expect(row(page, 'orders_sync')).toContainText('in 3 h')
   await expect(row(page, 'orders_sync')).toContainText('daily at 02:00 UTC')
@@ -45,12 +45,12 @@ test('lists what the API registered, by folder, with the last and the next run o
   await expect(row(page, 'enrich_users')).toContainText('On demand')
   await expect(page.getByRole('columnheader')).toHaveText(['Pipeline', 'From and to', 'Last run', 'Next run', 'Actions'])
   // One at the root of the project is in the folder Swagger tags it with.
-  await expect(folder(page, 'pipelines')).toHaveAccessibleName('pipelines/, 1 pipeline')
+  await expect(folder(page, 'pipelines')).toHaveAccessibleName('pipelines, 1 pipeline')
 })
 
 test('narrows the list by state, each choice saying how many it would leave', async ({ page, api, server }) => {
   catalog(api)
-  await open(page, '/pipelines', server)
+  await openPipelines(page, server)
   await expect(names(page)).toHaveText(['halted', 'fine', 'fresh', 'broken', 'busy'])
   await expect(page.getByRole('group', { name: 'State' }).getByRole('button')).toHaveText(['All5', 'Failing1', 'Running1', 'Schedule paused2', 'Never run1'])
   await expect(row(page, 'broken')).toContainText('2 jobs failed')
@@ -71,7 +71,7 @@ test('narrows the list by state, each choice saying how many it would leave', as
 
 test('narrows it by source, destination and text together, and starts over', async ({ page, api, server }) => {
   catalog(api)
-  await open(page, '/pipelines', server)
+  await openPipelines(page, server)
   const source = page.getByRole('combobox', { name: 'Source' })
   await source.click()
   await expect(page.getByRole('option')).toHaveText(['Any source', 'ElasticSource', 'IDBasedAPISource', 'S3Source', 'source'])
@@ -100,7 +100,7 @@ test('narrows it by source, destination and text together, and starts over', asy
 
 test('a pipeline opens in a panel over the list, and Back returns to the list as it was', async ({ page, api, server }) => {
   catalog(api)
-  await open(page, '/pipelines', server)
+  await openPipelines(page, server)
   await search(page).fill('b')
   await row(page, 'busy').getByRole('cell').nth(1).click()
   await expect(page).toHaveURL(/#\/pipelines\/busy$/)
@@ -126,20 +126,21 @@ test('a pipeline opens in a panel over the list, and Back returns to the list as
 })
 
 test.describe('Folders', () => {
-  test('a closed one says what is wrong in it, and stays closed after a reload', async ({ page, api, server }) => {
+  test('start closed, say what is wrong in them, and stay open after a reload once opened', async ({ page, api, server }) => {
     catalog(api)
     await open(page, '/pipelines', server)
-    await folder(page, 'sales').click()
-    await expect(folder(page, 'sales')).toHaveAttribute('aria-expanded', 'false')
-    await expect(names(page)).toHaveText(['halted', 'fine', 'fresh'])
-    const closed = page.getByRole('row').filter({ has: folder(page, 'sales') })
-    await expect(closed).toContainText('1 failing1 running')
-    await folder(page, 'ops').click()
+    await expect(page.locator('.folder-toggle')).toHaveText(['crm2 pipelines', 'ops1 pipeline', 'sales2 pipelines'])
+    await expect(names(page)).toHaveCount(0)
+    const sales = page.getByRole('row').filter({ has: folder(page, 'sales') })
+    await expect(sales).toContainText('1 failing1 running')
     await expect(page.getByRole('row').filter({ has: folder(page, 'ops') })).not.toContainText(/failing|running/)
+    await folder(page, 'crm').click()
+    await expect(folder(page, 'crm')).toHaveAttribute('aria-expanded', 'true')
+    await expect(names(page)).toHaveText(['halted', 'fine'])
 
     await page.reload()
     await expect(names(page)).toHaveText(['halted', 'fine'])
-    await expect(closed).toContainText('1 failing1 running')
+    await expect(sales).toContainText('1 failing1 running')
     // A filter finds what is in a closed folder too, and gives it back closed.
     await search(page).fill('busy')
     await expect(names(page)).toHaveText(['busy'])
@@ -151,28 +152,65 @@ test.describe('Folders', () => {
     await expect(names(page)).toHaveText(['halted', 'fine', 'broken', 'busy'])
   })
 
-  test('all of them close and open at once', async ({ page, api, server }) => {
+  test('sum up their pipelines while closed, and open with a click anywhere on the row', async ({ page, api, server }) => {
+    catalog(api)
+    api.db.pipelines.push(listedPipeline({ name: 'held', folder: 'late' }))
+    api.db.schedules.push({ ...api.db.schedules[0], pipeline_name: 'held', schedule_name: 'only', paused: true })
+    const went = (name: string, runs: number, completed: number, jobs: number[]) =>
+      pipelineHistory(name, { runs, runs_by_state: { completed }, success_rate: completed / runs, daily_jobs: jobs.map((n, d) => ({ day: ago(60 * 24 * (jobs.length - d)).slice(0, 10), jobs: n, failures: 0 })) })
+    api.db.history = history({ pipelines: [went('halted', 1, 0, [1]), went('fine', 9, 9, [2, 3])] })
+    await open(page, '/pipelines', server)
+    const cells = (name: string) => page.getByRole('row').filter({ has: folder(page, name) }).getByRole('cell')
+    // Rated by all its runs, not by the mean of its pipelines.
+    await expect(cells('crm').nth(2)).toHaveText('90%')
+    await expect(cells('crm').nth(2).locator('svg')).toHaveCount(1)
+    await expect(cells('crm').nth(1)).toHaveText(/^Completed\s*\d+ min ago$/)
+    await expect(cells('crm').nth(3)).toHaveText(/^in .*halted$/)
+    await expect(cells('sales').nth(1)).toHaveText('1 failing1 running')
+    await expect(cells('sales').nth(2)).toHaveText('No finished run')
+    await expect(cells('ops').nth(3)).toHaveText('On demand')
+    await expect(cells('late').nth(3)).toHaveText('Paused')
+
+    await cells('crm').nth(3).click()
+    await expect(names(page)).toHaveText(['halted', 'fine'])
+    await expect(cells('crm')).toHaveCount(1)
+    await cells('crm').first().click()
+    await expect(names(page)).toHaveCount(0)
+  })
+
+  test('say when the success of their pipelines could not be read', async ({ page, api, server }) => {
+    api.db.history = history()
+    api.fail('GET', /^\/analytics\/pipelines$/, 503, { detail: 'ClickHouse did not answer' })
+    const answer = server.hold('GET', /^\/analytics\/pipelines$/)
+    await open(page, '/pipelines', server)
+    const success = page.getByRole('row').filter({ has: folder(page, 'sales') }).getByRole('cell').nth(2)
+    await expect(success).toHaveText('…')
+    answer()
+    await expect(success).toHaveText('Not read')
+  })
+
+  test('all of them open and close at once', async ({ page, api, server }) => {
     catalog(api)
     await open(page, '/pipelines', server)
-    await folder(page, 'ops').click()
-    const close = page.getByRole('button', { name: 'Close all folders' })
-    await close.hover()
-    await expect(page.locator('[data-slot="tooltip-content"]')).toHaveText('Close all folders')
-    await close.click()
-    await expect(names(page)).toHaveCount(0)
-    await page.getByRole('button', { name: 'Open all folders' }).click()
+    const all = page.getByRole('button', { name: 'Open all folders' })
+    await all.hover()
+    await expect(page.locator('[data-slot="tooltip-content"]')).toHaveText('Open all folders')
+    await all.click()
     await expect(names(page)).toHaveCount(5)
+    await page.getByRole('button', { name: 'Close all folders' }).click()
+    await expect(names(page)).toHaveCount(0)
   })
 
   for (const [kept, why] of [['{broken', 'no JSON'], ['{"a":1}', 'no list'], ['[7,"ops"]', 'other values in it']] as const)
     test(`what the browser kept is read with care: ${why}`, async ({ page, api, server }) => {
       catalog(api)
-      await page.addInitScript((v) => localStorage.setItem('reflowfy.pipelines.closed-folders', v), kept)
+      await page.addInitScript((v) => localStorage.setItem('reflowfy.pipelines.open-folders', v), kept)
       await open(page, '/pipelines', server)
-      await expect(names(page)).toHaveCount(why === 'other values in it' ? 4 : 5)
+      await expect(folder(page, 'sales')).toHaveAttribute('aria-expanded', 'false')
+      await expect(names(page)).toHaveText(why === 'other values in it' ? ['fresh'] : [])
     })
 
-  test('close also where the browser keeps nothing', async ({ page, api, server }) => {
+  test('open also where the browser keeps nothing', async ({ page, api, server }) => {
     catalog(api)
     await page.addInitScript(() => {
       Storage.prototype.setItem = () => {
@@ -181,7 +219,7 @@ test.describe('Folders', () => {
     })
     await open(page, '/pipelines', server)
     await folder(page, 'sales').click()
-    await expect(names(page)).toHaveText(['halted', 'fine', 'fresh'])
+    await expect(names(page)).toHaveText(['broken', 'busy'])
   })
 })
 
@@ -223,7 +261,7 @@ test('each end of a pipeline has the icon of its product, or of its kind, named 
     const type = destinations[i % destinations.length][0]
     return listedPipeline({ name: `p${i}`, source, destination: type === null ? null : { type } })
   })
-  await open(page, '/pipelines', server)
+  await openPipelines(page, server)
   for (const [i, [, name, icon]] of sources.entries()) {
     const ends = row(page, `p${i}`).getByRole('img')
     await expect(ends.first()).toHaveAccessibleName(name)
@@ -251,14 +289,13 @@ test('no cell runs into the next one, on a small screen or a zoomed page', async
     ...Array.from({ length: 12 }, (_, i) => execution({ execution_id: `e-open-${i}`, pipeline_name: busy, created_at: ago(200 + i) })),
   ]
   api.db.history = history({ pipelines: [long, busy].map((name) => pipelineHistory(name, { daily_jobs: [1, 0].map((d) => ({ day: ago(60 * 24 * d), jobs: d, failures: 0 })) })) })
-  await open(page, '/pipelines', server)
+  await openPipelines(page, server)
   await expect(row(page, busy)).toContainText('12 older runs open')
   await expect(page.locator('.pipeline-row td:nth-child(4) svg')).toHaveCount(2)
-  // The description is cut on purpose.
   const over = () =>
     page.locator('.pipeline-row td').evaluateAll((cells) =>
       cells.flatMap((cell) =>
-        [...cell.querySelectorAll('*:not(.pipeline-id .sub)')]
+        [...cell.querySelectorAll('*')]
           .filter((e) => e.getBoundingClientRect().right > cell.getBoundingClientRect().right + 0.5)
           .map((e) => e.textContent),
       ),
@@ -273,7 +310,7 @@ test('counts from the time of the server, whatever the clock of the computer say
   api.ahead = 10 * 60_000
   api.db.executions = [execution({ execution_id: 'e-1', state: 'completed', created_at: ago(20), completed_at: ago(19) })]
   api.db.schedules[0].next_run_at = ago(-60.5)
-  await open(page, '/pipelines', server)
+  await openPipelines(page, server)
   await expect(row(page, 'orders_sync')).toContainText('30 min ago')
   await expect(row(page, 'orders_sync')).toContainText('in 50 min')
   await row(page, 'orders_sync').getByRole('cell').nth(1).click()
@@ -284,7 +321,7 @@ test('counts from the time of the server, whatever the clock of the computer say
 
 test('a pipeline without a run route cannot be run from the list', async ({ page, api, server }) => {
   api.db.pipelines[0].run_path = null
-  await open(page, '/pipelines', server)
+  await openPipelines(page, server)
   await expect(row(page, 'orders_sync')).toContainText('No run route')
   await expect(page.getByTitle(/^The API cannot run orders_sync: one of its parameters has a name/)).toBeVisible()
   await expect(page.getByRole('link', { name: 'Create run of orders_sync' })).toHaveCount(0)
@@ -314,7 +351,7 @@ test('a project without pipelines has nothing to list', async ({ page, api, serv
 
 test('a new pipeline is listed without a reload', async ({ page, api, server }) => {
   await page.clock.install()
-  await open(page, '/pipelines', server)
+  await openPipelines(page, server)
   await expect(row(page, 'orders_sync')).toBeVisible()
   api.db.pipelines.push(listedPipeline({ name: 'just_deployed' }))
   await page.clock.runFor(16_000)
@@ -327,7 +364,7 @@ test.describe('The last run', () => {
       ...Array.from({ length: 230 }, (_, i) => execution({ execution_id: `e-busy-${i}`, state: 'completed', created_at: ago(i / 10) })),
       execution({ execution_id: 'e-daily', pipeline_name: 'enrich_users', state: 'failed', created_at: ago(600) }),
     ]
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(row(page, 'enrich_users')).toContainText('Failed')
   })
 
@@ -337,7 +374,7 @@ test.describe('The last run', () => {
       execution({ execution_id: 'e-long-2', created_at: ago(25), state: 'paused' }),
       execution({ execution_id: 'e-short', state: 'completed', created_at: ago(2), completed_at: ago(1) }),
     ]
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(row(page, 'orders_sync')).toContainText('2 older runs open')
     await state(page, /^Running/).click()
     await expect(names(page)).toHaveText(['orders_sync'])
@@ -353,7 +390,7 @@ test.describe('The last run', () => {
       await held
       await route.fulfill({ status: 502, contentType: 'application/json', body: '{"detail":"The manager is unavailable"}' })
     })
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(row(page, 'enrich_users')).toContainText('…')
     await expect(row(page, 'orders_sync')).toContainText('Running')
     await expect(state(page, /^Never run/)).toHaveText('Never run')
@@ -379,7 +416,7 @@ test.describe('With history', () => {
         pipelineHistory('plain', { runs: 2, runs_by_state: { cancelled: 2 }, success_rate: 0 }),
       ],
     })
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(page.getByRole('columnheader', { name: 'Success, 7 days' })).toBeVisible()
     // Rounded down: 100% would say that no run failed.
     await expect(page.getByTitle('999 of 1,000 runs completed')).toHaveText('99.9%')
@@ -398,7 +435,7 @@ test.describe('With history', () => {
         pipelineHistory('enrich_users', { last_run_at: ago(60 * 24 * 3), last_state: 'failed' }),
       ],
     })
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(row(page, 'enrich_users')).toContainText(/Failed\s*3 d ago/)
     await expect(row(page, 'orders_sync')).toContainText(/Completed\s*2 d ago/)
     // The history answers for 30 days, so no more is said.
@@ -411,7 +448,7 @@ test.describe('With history', () => {
   test('asks for a day where the deployment keeps no more', async ({ page, api, server }) => {
     api.db.history = history()
     api.db.history.status.max_range_days = 1
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(page.getByRole('columnheader', { name: 'Success, 24 h' })).toBeVisible()
     await expect(page.getByTitle('2 of 3 runs completed').first()).toHaveText('66.6%')
   })
@@ -420,7 +457,7 @@ test.describe('With history', () => {
     api.db.history = history()
     api.fail('GET', /^\/analytics\/pipelines$/, 503, { detail: 'ClickHouse did not answer' })
     const answer = server.hold('GET', /^\/analytics\/pipelines$/)
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(row(page, 'orders_sync').getByRole('cell').nth(3)).toHaveText('…')
     answer()
     await expect(page.getByRole('alert').filter({ hasText: 'Success rates' })).toHaveText('Success rates could not be read: ClickHouse did not answer')
@@ -432,7 +469,7 @@ test.describe('With history', () => {
   test('keeps the rates it has when a later read fails', async ({ page, api, server }) => {
     await page.clock.install()
     api.db.history = history({ pipelines: [pipelineHistory('orders_sync', { success_rate: 0.5 })] })
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(row(page, 'orders_sync')).toContainText('50%')
     api.fail('GET', /^\/analytics\/pipelines$/, 503, { detail: 'ClickHouse did not answer' })
     await page.clock.runFor(31_000)

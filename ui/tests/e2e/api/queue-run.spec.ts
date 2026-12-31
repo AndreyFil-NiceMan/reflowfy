@@ -2,7 +2,7 @@
 // Thursday noon, UTC.
 import type { Page } from '@playwright/test'
 import { execution, listedPipeline, stats } from '../../fake/api'
-import { expect, open, pick, stopClocks, test, titled, toast } from '../fixtures'
+import { expect, open, openPipelines, pick, stopClocks, test, titled, toast } from '../fixtures'
 
 test.use({ timezoneId: 'UTC' })
 
@@ -276,9 +276,9 @@ test('a run is sent to the DLQ from its own panel, filled in from it', async ({ 
   ])
 })
 
-test('a pipeline whose parameters clash with the run route has no Run button, but can be queued', async ({ page, api, server }) => {
+test('a pipeline whose parameters clash with the run route has no Create run button, but can be queued', async ({ page, api, server }) => {
   api.db.pipelines = [listedPipeline({ name: 'clashing', run_path: null }), listedPipeline({ name: 'plain', run_path: '/pipelines/plain/run' })]
-  await open(page, '/pipelines', server)
+  await openPipelines(page, server)
   await expect(page.getByRole('link', { name: 'Create run of plain' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Create run of clashing' })).toHaveCount(0)
   const none = page.getByText('No run route')

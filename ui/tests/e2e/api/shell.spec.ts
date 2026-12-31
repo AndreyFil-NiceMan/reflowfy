@@ -1,7 +1,7 @@
 // What is around every page: the sidebar, the search, the messages, the side panel, the guide.
 import type { Locator, Page } from '@playwright/test'
 import { ago, dlqRow, errorGroup, execution, history, historyStatus, jobRow, listedPipeline, purgedRun, stats, SCHEDULE, type FakeApi } from '../../fake/api'
-import { expect, open, pick, test, titled, toast } from '../fixtures'
+import { expect, open, openFolders, pick, test, titled, toast } from '../fixtures'
 import type { Served } from '../server'
 
 // A name of its own for the server: a browser gives `navigator.clipboard` to 127.0.0.1, and not to
@@ -320,6 +320,7 @@ test('a message with a link stays until it is closed, or its link is followed', 
   await toast(page).getByLabel('Dismiss').click()
   await expect(toast(page)).not.toContainText('orders_sync started.')
 
+  await openFolders(page)
   await page.getByRole('link', { name: 'Create run of orders_sync' }).click()
   await start()
   await toast(page).getByRole('link', { name: 'Open the run' }).click()

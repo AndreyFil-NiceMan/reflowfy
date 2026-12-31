@@ -34,7 +34,7 @@ import {
   type Window,
 } from '../lib/timeline'
 import { StateBadge, stateLabel, useNow, useTicking } from './bits'
-import { FolderToggle, useClosedFolders } from './folders'
+import { FolderToggle, useFolders } from './folders'
 import { ChartTip, Facts, Ticks, at, bad, goFacts, partsFacts, runFacts, spanText, useWidth } from './chartParts'
 import { Tip } from './Tip'
 import type { TimeRange } from './TimeRangeBar'
@@ -115,7 +115,7 @@ export function RunTimeline({
   const [axis, width] = useWidth()
   const [hidden, setHidden] = useState<ReadonlySet<Bar>>(new Set())
   const [filter, setFilter] = useState('')
-  const { closed, toggle, setAll } = useClosedFolders('overview')
+  const { isClosed: closed, toggle, setAll } = useFolders('overview', 'open')
 
   const span = to - from
   const window = `${from} ${to}`
@@ -173,8 +173,8 @@ export function RunTimeline({
   const groups = [...byFolder].toSorted(([a, x], [b, y]) => inOrder(byNeed(a, x.rows), byNeed(b, y.rows))).map(([, g]) => g)
   const folders = groups.filter((g) => g.folder).map((g) => g.folder)
   // What a filter finds is shown, in a closed folder too.
-  const isClosed = (folder: string) => !wanted && closed.has(folder)
-  const allClosed = folders.every((f) => closed.has(f))
+  const isClosed = (folder: string) => !wanted && closed(folder)
+  const allClosed = folders.every(closed)
 
   // The same functions at every render, for the rows are drawn again only when what they show changes.
   const navigate = useNavigate()

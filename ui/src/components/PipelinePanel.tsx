@@ -58,7 +58,7 @@ export function PipelinePanel({ name, lastRuns, onClose }: { name: string | unde
         p && (
           <span className="mt-1 flex items-center gap-2">
             {last?.state && <StateBadge state={last.state} />}
-            <span>{p.folder}/</span>
+            <span>{p.folder}</span>
             <span aria-hidden="true">·</span>
             <span>{p.kind === 'push' ? 'Records are pushed to it' : 'Pulls from its source'}</span>
           </span>

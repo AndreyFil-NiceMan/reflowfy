@@ -499,7 +499,7 @@ test.describe('the rows', () => {
   test('of a closed folder are one line of when they ran, after a reload too', async ({ page, api, server }) => {
     project(api)
     await show(page, api, server, runs())
-    const sales = page.getByRole('button', { name: 'sales/, 2 pipelines' })
+    const sales = page.getByRole('button', { name: 'sales, 2 pipelines' })
     await expect(sales).toHaveAttribute('aria-expanded', 'true')
     await expect(folder(page, 'sales').locator('.rt-strip')).toHaveCount(0)
     await sales.click()
@@ -527,7 +527,7 @@ test.describe('the rows', () => {
   test('of a closed folder put the runs that touch together', async ({ page, api, server }) => {
     project(api)
     await show(page, api, server, [run('a', 300, 200, { pipeline_name: 'orders_sync' }), run('b', 250, 150, { pipeline_name: 'returns' }), run('c', 240, 230, { pipeline_name: 'returns' }), run('d', 60, 30, { pipeline_name: 'orders_sync' })])
-    await page.getByRole('button', { name: 'sales/, 2 pipelines' }).click()
+    await page.getByRole('button', { name: 'sales, 2 pipelines' }).click()
     const strips = folder(page, 'sales').locator('.rt-strip')
     await expect(strips).toHaveCount(2)
     const axis = await axisOf(page)
@@ -546,10 +546,10 @@ test.describe('the rows', () => {
   test('are filtered by name or folder, in closed folders too', async ({ page, api, server }) => {
     project(api)
     await show(page, api, server, runs())
-    await page.getByRole('button', { name: 'finance/, 2 pipelines' }).click()
+    await page.getByRole('button', { name: 'finance, 2 pipelines' }).click()
     await filter(page).fill('  FINANCE ')
     await expect.poll(() => order(page)).toEqual(['finance', 'archive', 'invoices'])
-    await expect(page.getByRole('button', { name: 'finance/, 2 pipelines' })).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'finance, 2 pipelines' })).toBeDisabled()
     await expect(timeline(page)).toContainText('2 runs ·')
     await filter(page).fill('s')
     // One folder is found by its name, the others by a pipeline's.

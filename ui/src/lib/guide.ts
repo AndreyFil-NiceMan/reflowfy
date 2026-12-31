@@ -159,11 +159,11 @@ export const LESSONS: Lesson[] = [
     steps: [
       {
         title: 'Choose a pipeline',
-        text: 'Every pipeline is listed on the Pipelines page.',
-        target: 'nav-pipelines',
-        on: (at) => !isRunForm(at),
+        text: 'The Pipelines page lists every pipeline, in the folder its file is in.',
+        target: 'pipelines',
+        on: (at) => at.pathname.startsWith('/pipelines') && !isRunForm(at),
         go: () => '/pipelines',
-        task: { text: 'Select Pipelines, then Create run beside the one you want.', done: isRunForm },
+        task: { text: 'Open a folder, then select Create run beside the one you want.', done: isRunForm },
         missing: NO_PIPELINE,
       },
       {

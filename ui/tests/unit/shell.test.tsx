@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DLQ, EXECUTIONS, PIPELINES, SCHEDULES } from '../../src/api/mockData'
 import { ago, execution, fakeApi, noApi } from './fakeApi'
-import { onSource, renderAt, titled } from './render'
+import { onSource, renderAt, renderPipelines, titled } from './render'
 
 const rail = () => screen.getByRole('complementary', { name: 'Main' })
 const palette = () => screen.queryByRole('combobox', { name: 'Search pipelines, executions and pages' })
@@ -220,9 +220,8 @@ describe('the command palette', () => {
 
   it('gives the focus back to where it was in an open panel', async () => {
     noApi()
-    const { user } = await renderAt('/pipelines')
-    await onSource('mock')
-    await user.click(await screen.findByRole('link', { name: PIPELINES[0].name }))
+    const { user } = await renderPipelines('mock')
+    await user.click(screen.getByRole('link', { name: PIPELINES[0].name }))
     const tab = await screen.findByRole('tab', { name: /Runs/ })
     // The panel takes the focus once it is open.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus())

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import type { ExecutionRow, JobsTimeline } from '../../../src/api/schema'
 import { PIPELINE, SCHEDULE, errorGroup, errorHistory, execution, history, listedPipeline, pipelineHistory, stats, type FakeApi } from '../../fake/api'
-import { expect, open, stopClocks, test, titled } from '../fixtures'
+import { expect, open, openPipelines, stopClocks, test, titled } from '../fixtures'
 
 // Noon of a day without a change of the clock, by the reader's own clock whatever its zone.
 const NOW = new Date(2026, 11, 17, 12, 0).getTime()
@@ -732,7 +732,7 @@ test.describe('the last run of every pipeline', () => {
       run('t1', 2, null, { pipeline_name: 'two' }),
       run('t2', 1.5, 1.4, { pipeline_name: 'two' }),
     ]
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(cell(page, 'daily')).toHaveText('Failed10 h ago2 jobs failed')
     await expect(cell(page, 'two')).toHaveText('Completed2 min ago1 older run open')
     await expect(cell(page, 'busy')).toHaveText('Completed1 min ago')
@@ -758,7 +758,7 @@ test.describe('the last run of every pipeline', () => {
       { ...last, pipeline_name: 'newer_here', last_triggered_at: at(5000), last_execution_id: 's3', last_execution_state: 'failed' },
       { ...last, pipeline_name: 'idle', last_triggered_at: null },
     ]
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(cell(page, 'newer_there')).toHaveText('Completed2 d ago')
     await expect(cell(page, 'newer_here')).toHaveText('Completed1 h ago')
     await expect(cell(page, 'open_one')).toHaveText('Running5 d ago')
@@ -775,7 +775,7 @@ test.describe('the last run of every pipeline', () => {
     const answer = api.answer
     let down = true
     api.answer = (input, init) => (down && String(input).includes('latest=true') ? Promise.resolve(new Response('{"detail":"The manager is unavailable"}', { status: 502, headers: { 'content-type': 'application/json' } })) : answer(input, init))
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(page.getByRole('alert')).toHaveText('Some last runs could not be read: The manager is unavailable')
     await expect(cell(page, 'idle')).toHaveText('Not read')
     down = false
@@ -790,7 +790,7 @@ test.describe('the last run of every pipeline', () => {
     names(api, 'daily')
     api.db.history = history({ pipelines: [] })
     const heal = api.fail('GET', /^\/analytics\/pipelines$/, 503, { detail: 'ClickHouse did not answer' })
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect(page.getByRole('alert').filter({ hasText: 'Some last runs' })).toHaveText('Some last runs could not be read: ClickHouse did not answer')
     await expect(cell(page, 'daily')).toHaveText('Not read')
     heal()
