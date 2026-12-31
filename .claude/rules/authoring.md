@@ -135,6 +135,11 @@ something else in one: the job is then not parked. `BaseSource.__init__` writes 
 source's config, and the testing kit runs every source of a
 pipeline that declares one as a worker rebuilds it; not a metaclass, which stops a source
 that is also a `Protocol` or a pydantic model from loading. The class is the mark: a `date` the author made is bound and passed on as it is.
+`since: datetime` is the same with `ParamMoment`, in the pipeline's `timezone` (`params_from_typeddict`
+gets it). It overrides arithmetic and comparison: Python counts two datetimes of one zone by the
+clock, so windows lost or repeated an hour on the nights it changes. `own_dates` puts a `datetime`
+from `define_jobs` on that clock at planning. `timezone` is the author's own attribute, not checked,
+on a pipeline without such a parameter (`counts_in_its_zone`).
 
 **Declaring one is the recommended style, not a requirement.** A pipeline with no parameters of its
 own uses `AbstractPipeline[RuntimeParams]`, so nobody needs an empty TypedDict. Every pipeline under

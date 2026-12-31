@@ -136,8 +136,13 @@ class Param:
 
         day: Required[date]
 
-    ``timezone`` gives the hooks a moment on that zone's clock, whatever zone it was sent in:
-    ``2026-12-27T17:30:00+02:00`` with ``timezone="Asia/Jerusalem"``.
+    One annotated ``datetime`` is a moment, and the hooks get a ``datetime`` on the clock of the
+    pipeline's ``timezone``, which is Israel time unless the class sets another::
+
+        since: Required[datetime]
+
+    On a ``str``, ``timezone`` gives the hooks a moment on that zone's clock, whatever zone it
+    was sent in: ``2026-12-27T17:30:00+02:00`` with ``timezone="Asia/Jerusalem"``.
     ``text_format`` writes it another way, in ``strftime`` codes: ``2026-12-27 17:30:00`` with
     ``text_format="%Y-%m-%d %H:%M:%S"``.
     """

@@ -180,6 +180,9 @@ def misspelled_names(cls: type, own: Optional[Mapping[str, Any]] = None) -> Dict
     when it starts with ``_``, or is of the other kind (a method named like a setting).
     """
     known = _framework_names(cls)
+    in_its_zone = getattr(cls, "counts_in_its_zone", None)
+    if in_its_zone is not None and not in_its_zone():
+        known.pop("timezone", None)  # nothing reads it: `time_zone` is the author's own
     written: Dict[str, Any] = dict(own or {})
     for base in cls.__mro__:
         if base is not object and not base.__module__.startswith("reflowfy."):

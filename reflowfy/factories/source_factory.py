@@ -128,7 +128,7 @@ class SourceFactory:
             raise SourceRoundTripError(
                 f"Source {name} cannot be sent to a worker: its config is not JSON "
                 f"({exc}). Keep only JSON values (str, numbers, bool, None, lists, "
-                "dicts) in config."
+                "dicts) in config; write a date or datetime of your own with .isoformat()."
             ) from exc
         shape = (type_name, frozenset(config))
         if shape in cls._checked:

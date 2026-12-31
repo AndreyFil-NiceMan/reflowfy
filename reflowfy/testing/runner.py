@@ -26,7 +26,7 @@ from typing import (
 
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.literal import literal_params
-from reflowfy.core.moments import check_own_dates, object_params, plain_moments, read_back
+from reflowfy.core.moments import own_dates, object_params, plain_moments, read_back
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import PushPipeline
@@ -212,9 +212,15 @@ class _Watcher:
             return _FrozenStep(name, _of_job(hooks.outputs.get(use), job), written)
         return step
 
+    def _saved(self, runtime_params: Dict[str, Any]) -> Dict[str, Any]:
+        """The params as a fixture holds them: a datetime a step put in a declared parameter as
+        the text its replay reads."""
+        saved: Dict[str, Any] = to_json_safe(read_back(self._pipeline, runtime_params))
+        return copy.deepcopy(saved)
+
     def running(self, runtime_params: Dict[str, Any]) -> None:
         if self._name in self._hooks.capture:
-            self._params_before = copy.deepcopy(to_json_safe(runtime_params))
+            self._params_before = self._saved(runtime_params)
             self._session.paused = True  # its requests are not needed: its output is saved
 
     def ran(
@@ -228,7 +234,7 @@ class _Watcher:
         if self._name in self._hooks.capture:
             self._session.paused = False
             before = self._params_before
-            after: Dict[str, Any] = copy.deepcopy(to_json_safe(runtime_params))
+            after = self._saved(runtime_params)
             written = {k: v for k, v in after.items() if k not in before or before[k] != v}
             captured = self._hooks.captured.setdefault(self._use, {})
             captured[self.job] = (to_json_safe(records), written, origins)
@@ -364,11 +370,11 @@ def execute(
                 break
             sub = planned.source
             job_params = _as_sent(merge.job_params(planned))
-            check_own_dates(fork, job_params)
+            job_params = own_dates(fork, job_params)
             job = JobResult(
                 index=len(result.jobs),
                 params=job_params,
-                job_params=dict(planned.params),
+                job_params=own_dates(fork, dict(planned.params)),
             )
             result.jobs.append(job)
             watcher.job = job.index

@@ -15,7 +15,7 @@ from opentelemetry.trace import SpanContext
 from sqlalchemy.orm import Session
 
 from reflowfy.core.exceptions import pipeline_step
-from reflowfy.core.moments import check_own_dates
+from reflowfy.core.moments import own_dates
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.spans import PLAN_KIND, OpenSpan, open_root
 from reflowfy.core.planning import ResolvedPlan
@@ -383,7 +383,7 @@ class PipelineRunner(Recovery):
             # The execution's params (minus execution-only ones such as a PushPipeline's records)
             # with this job's own merged over them.
             job_params = resolved.job_params(planned)
-            check_own_dates(pipeline, job_params)
+            job_params = own_dates(pipeline, job_params)
             context_dict["runtime_params"] = job_params
             metadata = {**context_dict, "source_metadata": None}
             if job_retry_dict is not None:
