@@ -114,6 +114,47 @@ def test_validate_lists_every_wrong_declaration(project: Project) -> None:
     assert "Parameter 'b': format=\"date\" is for a str parameter" in " ".join(tested.text.split())
 
 
+WRONG_OBJECTS = HOOKS + """
+
+class ByHandObject(Hooks):
+    name = "cli_dates_object"
+
+    def define_parameters(self):
+        return [PipelineParameter("since", param_type=datetime)]
+
+
+def declared(name, annotation, **attributes):
+    params = type("P", (RuntimeParams,), {"__annotations__": {"when": annotation}}, total=False)
+    hooks = {"name": name, "_params_type": params, **attributes}
+    type(name, (Hooks,), hooks)
+
+
+declared("cli_dates_format", Annotated[datetime, Param(format="datetime")])
+declared("cli_dates_zone", Annotated[datetime, Param(timezone="UTC")])
+declared("cli_dates_default", Annotated[datetime, Param(default=datetime(2026, 1, 1))])
+declared("cli_dates_day", Annotated[date, Param(timezone="UTC")])
+declared("cli_dates_no_zone", datetime, timezone="Israel Time")
+"""
+
+
+def test_validate_lists_every_wrong_object(project: Project) -> None:
+    project.write_pipeline("cli_dates_objects", WRONG_OBJECTS)
+
+    result = project.cli("validate", env=live_env())
+
+    assert result.code == 1, str(result)
+    out = " ".join(result.text.split())
+    for told in (
+        "'since': a datetime is declared in the params type, since: datetime; here use str with",
+        "P.when is a datetime already: leave out format=; to write it another way:",
+        'P.when: the zone of a datetime is set once, on the pipeline: timezone = "UTC"',
+        'P.when: write the default as text, as "2026-01-01T00:00:00Z"',
+        "P.when is a day: leave out timezone= and text_format=",
+        'cli_dates_no_zone: timezone is a zone\'s name, as "Asia/Jerusalem" or "UTC", got',
+    ):
+        assert told in out, f"{told}\n{result}"
+
+
 def test_a_wrong_day_stops_the_test_run(project: Project) -> None:
     project.write_pipeline("cli_dates_fine", FINE)
     given = ("test", "cli_dates_fine", "--no-input", "-p", "from_day=2026-12-27", "-p")

@@ -78,9 +78,12 @@ from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.core.literal import literal_params
 from reflowfy.core.moments import (
+    DEFAULT_TIMEZONE,
     ParamDate,
     WrittenMoment,
+    can_be_in,
     moment_in,
+    param_moment,
     plain_moments,
     text_format_problem,
     zone_named,
@@ -437,7 +440,8 @@ class PipelineParameter:
     timezone: Optional[str] = None
     text_format: Optional[str] = None
     as_object: bool = False
-    """The hooks get a ``date``, not its text: ``day: date`` in the params type sets it."""
+    """The hooks get a ``date`` or ``datetime``, not its text: ``day: date`` and
+    ``since: datetime`` in the params type set it."""
 
     # Type name mapping for serialization
     _TYPE_NAMES = {
@@ -468,10 +472,11 @@ class PipelineParameter:
         """What is wrong with this declaration's ``format``, or None. ``where`` names the
         parameter. It never raises: a hand-written ``define_parameters()`` is first read after
         registration, where raising would stop the other pipelines too."""
-        if self.param_type is date:
+        if self.param_type in (date, datetime):
+            kind = self.param_type.__name__
             return (
-                f"{where}: a date is declared in the params type, {self.name}: date; "
-                'here use str with format="date"'
+                f"{where}: a {kind} is declared in the params type, {self.name}: {kind}; "
+                f'here use str with format="{kind}"'
             )
         if self.format is not None and self.date_format is None:
             if self.format not in list(_DATE_FORMATS):
@@ -540,8 +545,7 @@ class PipelineParameter:
         must = f"Parameter '{self.name}' must be {expected.wanted}"
         if isinstance(value, date):  # a datetime is one too
             if self.as_object:
-                is_moment = isinstance(value, datetime)
-                return f"{must}, got a datetime object: use .date()" if is_moment else None
+                return self._object_problem(value, must)
             return f"{must}, got a {type(value).__name__} object: use .isoformat()"
         if not isinstance(value, str):
             return f"{must}, got {type(value).__name__}"
@@ -551,6 +555,22 @@ class PipelineParameter:
         zone = self._zone_to_write_in
         if zone is not None and moment_in(zone, value, self.text_format) is None:
             return f"Parameter '{self.name}' cannot be written in {zone.key} time, got {shown!r}"
+        return None
+
+    def _object_problem(self, value: date, must: str) -> Optional[str]:
+        """What is wrong with an object the pipeline's code gives a ``date`` or ``datetime``."""
+        if self.format == "date":
+            is_moment = isinstance(value, datetime)
+            return f"{must}, got a datetime object: use .date()" if is_moment else None
+        if not isinstance(value, datetime):
+            return f"{must}, got a day"
+        if value.utcoffset() is None:
+            named = f'tzinfo=ZoneInfo("{self.timezone}")'
+            return f"{must}, got a datetime without one: datetime(..., {named})"
+        zone = self._zone_to_write_in
+        if zone is not None and not can_be_in(zone, value):
+            shown = REDACTED if is_sensitive_key(self.name) else str(value)
+            return f"Parameter '{self.name}' cannot be written in {zone.key} time, got {shown}"
         return None
 
     @property
@@ -569,7 +589,9 @@ class PipelineParameter:
         if self.as_object:
             if value is None or self.validate(value) is not None:
                 return value
-            return ParamDate.fromisoformat(str(value))
+            if self.format == "date":
+                return ParamDate.fromisoformat(str(value))
+            return param_moment(ZoneInfo(str(self.timezone)), value)
         zone = self._zone_to_write_in
         if zone is None or self.date_format is None or self.validate(value) is not None:
             return value
@@ -711,11 +733,6 @@ _REQUIREDNESS_MARKERS = frozenset(
 # What a parameter can be: a JSON value of one of these kinds.
 _PARAM_TYPES = frozenset({str, int, float, bool, list, dict})
 
-# What to write instead of an annotation JSON has no value for.
-_FORMAT_FOR: Dict[Any, str] = {
-    datetime: ' For a date and time: Annotated[str, Param(format="datetime")]',
-}
-
 # Names the generated run route takes for itself (``?mode=``, ``?rate_limit=``, the
 # body): a parameter named like one leaves the pipeline with no route.
 RESERVED_ROUTE_PARAMS = frozenset(
@@ -723,7 +740,9 @@ RESERVED_ROUTE_PARAMS = frozenset(
 )
 
 
-def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
+def params_from_typeddict(
+    params_type: type, timezone: str = DEFAULT_TIMEZONE
+) -> List[PipelineParameter]:
     """Derive the runtime parameter declarations from a params TypedDict.
 
     Turns a :class:`~reflowfy.RuntimeParams` subclass into the
@@ -737,6 +756,7 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
 
     Args:
         params_type: A TypedDict subclassing ``RuntimeParams``.
+        timezone: The pipeline's, for its ``datetime`` parameters.
 
     Returns:
         One PipelineParameter per user-declared key.
@@ -782,7 +802,7 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
 
         choices: Optional[List[Any]] = None
         also_accepts: Tuple[type, ...] = ()
-        as_object = False
+        as_object: Any = None  # date or datetime
         param_type: Any
         if get_origin(hint) is Literal:
             choices = list(get_args(hint))
@@ -798,9 +818,9 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
                     f"{params_type.__name__}.{key} is annotated {_hint_name(hint)}: its dates "
                     "reach the hooks as text. Take a list of str and read them in the pipeline."
                 )
-            if param_type is date:
-                _check_date_marker(f"{params_type.__name__}.{key}", marker)
-                param_type, as_object = str, True
+            if param_type in (date, datetime):
+                _check_date_marker(f"{params_type.__name__}.{key}", marker, param_type)
+                param_type, as_object = str, param_type
             # On 3.14 `Union` is itself a class.
             if param_type in _UNION_ORIGINS:
                 param_type, also_accepts = _union_types(hint)
@@ -809,9 +829,8 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             if param_type not in _PARAM_TYPES:
                 raise TypeError(
                     f"{params_type.__name__}.{key} is annotated {_hint_name(hint)}: a "
-                    "parameter's type must be str, int, float, bool, list, dict or date (or a "
-                    "Literal of values, for choices). Take a str and parse it in the pipeline."
-                    + _FORMAT_FOR.get(param_type, "")
+                    "parameter's type must be str, int, float, bool, list, dict, date or datetime "
+                    "(or a Literal of values, for choices). Take a str and parse it in the pipeline."
                 )
 
         param = PipelineParameter(
@@ -824,10 +843,10 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             default=marker.default,
             choices=choices,
             also_accepts=also_accepts,
-            format="date" if as_object else marker.format,
-            timezone=marker.timezone,
+            format=as_object.__name__ if as_object else marker.format,
+            timezone=timezone if as_object is datetime else marker.timezone,
             text_format=marker.text_format,
-            as_object=as_object,
+            as_object=as_object is not None,
         )
         wrong_format = param.problem(f"{params_type.__name__}.{key}")
         if wrong_format:
@@ -848,14 +867,23 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
     return params
 
 
-def _check_date_marker(where: str, marker: Param) -> None:
-    """``ValueError`` for a ``Param()`` that does not fit a ``day: date``."""
-    if marker.format is not None:
-        raise ValueError(f"{where} is a date already: leave out format=")
-    if marker.timezone is not None or marker.text_format is not None:
+def _check_date_marker(where: str, marker: Param, kind: Any) -> None:
+    """``ValueError`` for a ``Param()`` that does not fit a ``day: date`` or ``since: datetime``."""
+    is_day = kind is date
+    if marker.format is not None or (marker.text_format is not None and not is_day):
+        name = where.rpartition(".")[2]
+        other = "" if is_day else f'; to write it another way: f"{{{name}:%d/%m/%Y}}"'
+        raise ValueError(f"{where} is a {kind.__name__} already: leave out format={other}")
+    if is_day and (marker.timezone is not None or marker.text_format is not None):
         raise ValueError(f"{where} is a day: leave out timezone= and text_format=")
+    if marker.timezone is not None:
+        raise ValueError(
+            f"{where}: the zone of a datetime is set once, on the pipeline: "
+            f'timezone = "{marker.timezone}"'
+        )
     if isinstance(marker.default, date):
-        raise ValueError(f'{where}: write the default as text, as "2026-12-27"')
+        example = "2026-12-27" if is_day else "2026-01-01T00:00:00Z"
+        raise ValueError(f'{where}: write the default as text, as "{example}"')
 
 
 def _unwrap(hint: Any) -> Tuple[Any, Optional[Param]]:
@@ -975,6 +1003,9 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 
     # Optional human-readable description, shown in the Swagger UI
     description: str = ""
+
+    # The zone whose clock the pipeline's ``datetime`` parameters are on, by its name.
+    timezone: str = DEFAULT_TIMEZONE
 
     # Optional rate limit in jobs per minute (overridable per-request via define_rate_limit)
     rate_limit: Optional[float] = None
@@ -1136,7 +1167,13 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         # declaration error: raised here, the pipeline is reported as failing to
         # construct (`reflowfy validate`, GET /pipelines problems) instead of every run.
         if self._params_type is not None:
-            params_from_typeddict(self._params_type)
+            wrong_zone = self.counts_in_its_zone() and zone_named(self.timezone) is None
+            if wrong_zone:
+                raise ValueError(
+                    f'{self.name}: timezone is a zone\'s name, as "Asia/Jerusalem" or "UTC", '
+                    f"got {self.timezone!r}"
+                )
+            params_from_typeddict(self._params_type, self.timezone)
 
         # Validate schedules (belt-and-suspenders: covers a subclass that sets
         # `schedules` dynamically rather than in the class namespace).
@@ -1335,8 +1372,16 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             ...     ]
         """
         if self._params_type is not None:
-            return params_from_typeddict(self._params_type)
+            return params_from_typeddict(self._params_type, self.timezone)
         return []
+
+    @classmethod
+    def counts_in_its_zone(cls) -> bool:
+        """Whether ``timezone`` says anything here: a ``datetime`` parameter is in it. Without
+        one, an attribute of that name is the author's own."""
+        # In UTC every default is right: only the types matter here.
+        declared = params_from_typeddict(cls._params_type, "UTC") if cls._params_type else []
+        return any(param.as_object and param.format == "datetime" for param in declared)
 
     def define_rate_limit(self, runtime_params: P) -> Optional[float]:
         """

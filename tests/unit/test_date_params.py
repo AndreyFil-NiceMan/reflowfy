@@ -168,11 +168,6 @@ class TestADeclaration:
             declared(annotation)
         assert str(refused.value) == told
 
-    def test_a_datetime_annotation_says_what_to_write(self) -> None:
-        with pytest.raises(TypeError) as refused:
-            declared(datetime)
-        assert str(refused.value).endswith('Annotated[str, Param(format="datetime")]')
-
     @pytest.mark.parametrize(
         ("parameter", "told"),
         [

@@ -2,12 +2,14 @@
 ``e2e_zoned_params``: a moment in the pipeline's own zone; every hook reports what it got.
 ``e2e_written_params``: moments written the author's way, one of them put into a SQL query.
 ``e2e_date_objects``: a day as a ``date`` in every hook and as text in the SQL query.
+``e2e_moment_objects``: a moment as a ``datetime`` in every hook and as text in the SQL query.
+``e2e_moment_windows``: a job for each hour between two moments, or one job with a wrong date.
 ``e2e_parked_date``: a job its record rate limit parks, with a day in its params; it starts
 ``e2e_date_objects`` for that day as it ends."""
 
 import os
-from datetime import date, timedelta
-from typing import Any, Dict, List, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, cast
 
 import httpx
 from typing_extensions import Annotated, NotRequired, Required
@@ -19,8 +21,10 @@ from reflowfy import (
     Param,
     RuntimeParams,
     api_destination,
+    job,
     run_pipeline,
     sql_source,
+    start_pipeline,
     transformation,
 )
 from reflowfy.core.planning import PlannedJob
@@ -161,6 +165,111 @@ class E2EDateObjects(AbstractPipeline[DayObjectParams]):
         httpx.post(url, json={"after": str(after)}, timeout=10).raise_for_status()
 
 
+class MomentObjectParams(RuntimeParams, total=False):
+    since: Required[datetime]
+    at_source: Annotated[str, Param(internal=True)]
+
+
+@transformation("e2e_hour_after", per_record=True)
+def hour_after(record: Any, runtime_params: MomentObjectParams) -> Any:
+    return {**record, "after": f"{runtime_params['since'] + timedelta(hours=1):%d/%m/%Y %H:%M%z}"}
+
+
+class E2EMomentObjects(AbstractPipeline[MomentObjectParams]):
+    name = "e2e_moment_objects"  # names no timezone: Israel time
+
+    def define_source(self, runtime_params: MomentObjectParams) -> Any:
+        runtime_params["at_source"] = f"{runtime_params['since']:%A %H:%M}"
+        # The two moments around it, in a column without a zone (the local clock) and one with.
+        query = """
+            SELECT id FROM (VALUES
+                (1, TIMESTAMP '2026-12-27 17:29', TIMESTAMPTZ '2026-12-27 15:29Z'),
+                (2, TIMESTAMP '2026-12-27 17:31', TIMESTAMPTZ '2026-12-27 15:31Z')
+            ) AS orders (id, on_the_clock, in_real_time)
+            WHERE on_the_clock >= {{ since }} AND in_real_time >= :same
+        """
+        same = runtime_params["since"]
+        return sql_source(SQL_URL, query, params={"same": same}, id_column="id")
+
+    def define_transformations(
+        self, records: List[Any], runtime_params: MomentObjectParams
+    ) -> List[Any]:
+        return [hour_after]
+
+    def define_destination(self, records: List[Any], runtime_params: MomentObjectParams) -> Any:
+        since = runtime_params["since"]
+        params = {**runtime_params, "since": str(since), "zone": str(since.tzinfo)}
+        return e2e_http_runtime_params(
+            body={"records": records, "rows": records, "runtime_params": params}
+        )
+
+    def on_execution_complete(
+        self, summary: ExecutionSummary, runtime_params: MomentObjectParams
+    ) -> None:
+        url = gap_url(summary.execution_id, "zoned")
+        before = runtime_params["since"] - timedelta(hours=1)
+        httpx.post(url, json={"before": str(before)}, timeout=10).raise_for_status()
+
+
+class WindowParams(RuntimeParams, total=False):
+    since: Required[datetime]
+    until: Required[datetime]
+    day: date
+    wrong: str
+
+
+@transformation("e2e_windows_hour")
+def windows_hour(records: List[Any], runtime_params: WindowParams) -> List[Any]:
+    since, until = runtime_params["since"], runtime_params["until"]
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    right = {
+        "an hour long": until - since == timedelta(hours=1) and timedelta(hours=1) + since == until,
+        "in order": since < until and until > since and since <= since and until >= until,
+        "one moment": since == since.astimezone(timezone.utc) and len({since, until}) == 2,
+        "counted from another": epoch + (since - epoch) == since and since - epoch > epoch - since,
+    }
+    assert all(right.values()), right
+    # Python's own datetime, in UTC.
+    runtime_params["until"] = epoch + (until - epoch) - timedelta(seconds=1)
+    return [{"id": f"{since:%H%M}-{since:%z}"[:-2].replace("+", "")}]
+
+
+class E2EMomentWindows(AbstractPipeline[WindowParams]):
+    name = "e2e_moment_windows"
+
+    def define_jobs(self, runtime_params: WindowParams) -> Any:
+        start, end = runtime_params["since"], runtime_params["until"]
+        mistakes: Dict[str, Dict[str, Any]] = {
+            "no zone": {"since": start.replace(tzinfo=None)},
+            "a day": {"since": start.date()},
+            "a moment": {"day": start},
+            "too old": {"since": datetime(1900, 1, 1, tzinfo=timezone.utc)},
+            "before year 1": {"since": datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=14)))},
+        }
+        wrong = runtime_params.get("wrong")
+        if wrong == "a number":
+            start += cast(Any, 1)
+        elif wrong:
+            yield job([{}], **mistakes[wrong])
+            return
+        while start < end:
+            yield job([{}], since=start, until=start + timedelta(hours=1))
+            start += timedelta(hours=1)
+
+    def define_transformations(self, records: List[Any], runtime_params: WindowParams) -> List[Any]:
+        return [windows_hour]
+
+    def define_destination(self, records: List[Any], runtime_params: WindowParams) -> Any:
+        run: Any = runtime_params
+        return api_destination(
+            url=f"{MOCK_HTTP_URL.removesuffix('/webhook')}/items/{run['execution_id']}/{{id}}",
+            method="PUT",
+            auth_type="bearer",
+            auth_token="test-webhook-token",
+            per_record=True,
+        )
+
+
 class ParkedDateParams(RuntimeParams, total=False):
     day: Required[date]
     until: date  # never sent: a parked job without it
@@ -224,6 +333,9 @@ class E2EParkedDate(AbstractPipeline[ParkedDateParams]):
         return [steps.get(runtime_params["how"], batch_with_a_day)]
 
     def define_destination(self, records: List[Any], runtime_params: ParkedDateParams) -> Any:
+        if runtime_params["how"] == "start":
+            no_zone = datetime(2026, 12, 27, 17, 30)
+            return start_pipeline(E2EMomentObjects.name, params={"since": no_zone})
         base, run = MOCK_HTTP_URL.removesuffix("/webhook"), runtime_params["run"]
         return api_destination(
             url=f"{base}/items/{run}-{runtime_params['day']}/{{id}}",

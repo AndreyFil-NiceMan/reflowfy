@@ -4,6 +4,7 @@ import json
 import os
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, Iterator, List
 
 import httpx
@@ -20,8 +21,11 @@ NAME = "e2e_date_params"
 ZONED = "e2e_zoned_params"
 WRITTEN = "e2e_written_params"
 OBJECTS = "e2e_date_objects"
+MOMENTS = "e2e_moment_objects"
+WINDOWS = "e2e_moment_windows"
 PARKED = "e2e_parked_date"
 MAX_WAIT = 90
+FIFTEEN = sorted(str(number) for number in range(1, 16))
 
 
 @pytest.fixture(scope="module")
@@ -115,21 +119,78 @@ def test_every_hook_gets_a_declared_date_as_a_date(api: httpx.Client) -> None:
     assert stored["day"] == "2026-12-27"
 
 
-def _ended(api: httpx.Client, execution_id: str) -> Dict[str, Any]:
-    """The run's only job, once the run has ended."""
+def test_every_hook_gets_a_declared_datetime_on_the_pipelines_clock(api: httpx.Client) -> None:
+    sent = "2026-12-27T15:30:00Z"
+    execution_id = _started(api, MOMENTS, {"since": sent})
+
+    got = _destination_got(execution_id)
+    # Only the row after it, from both kinds of column; the hooks counted with a datetime.
+    rows = [(row["data"]["id"], row["after"]) for row in got["rows"]]
+    assert rows == [(2, "27/12/2026 18:30+0200")]
+    assert (got["at_source"], got["zone"]) == ("Sunday 17:30", "Asia/Jerusalem")
+    assert got["since"] == "2026-12-27T17:30:00+02:00"
+    assert _end_hook_got(execution_id) == {"before": "2026-12-27T16:30:00+02:00"}
+    stored = api.get(f"/executions/{execution_id}/stats").json()["runtime_params"]
+    assert stored["since"] == sent
+
+
+def test_a_datetime_without_a_zone_starts_no_run(api: httpx.Client) -> None:
+    answer = api.post(f"/pipelines/{MOMENTS}/run", params={"since": "2026-12-27 17:30:00"})
+    assert answer.status_code == 422, answer.text
+    assert "Parameter 'since' must be a date and time with a zone" in answer.text
+
+
+def test_a_job_for_each_real_hour_of_the_night_the_clock_goes_back(api: httpx.Client) -> None:
+    night = {"since": "2026-10-25T01:00:00+03:00", "until": "2026-10-25T03:00:00+02:00"}
+    execution_id = _started(api, WINDOWS, night)
+
+    assert _run_ended(api, execution_id)["state"] == "completed"
+    # Three hours, 01:00 twice: no window is empty and none is missing.
+    assert _received(execution_id) == ["0100-02", "0100-03", "0200-02"]
+
+
+@pytest.mark.parametrize(
+    ("wrong", "said"),
+    [
+        ("no zone", "got a datetime without one: datetime(..., tzinfo="),
+        ("a day", "as 2026-12-27T15:30:00Z, got a day"),
+        ("a moment", "got a datetime object: use .date()"),
+        ("too old", "'since' cannot be written in Asia/Jerusalem time"),
+        ("before year 1", "'since' cannot be written in Asia/Jerusalem time"),
+        ("a number", "unsupported operand type(s) for +"),
+    ],
+)
+def test_a_wrong_date_put_in_a_job_fails_the_run_while_it_is_planned(
+    api: httpx.Client, wrong: str, said: str
+) -> None:
+    sent = {"since": "2026-12-27T15:30:00Z", "until": "2026-12-27T16:30:00Z", "wrong": wrong}
+    execution_id = _started(api, WINDOWS, sent)
+
+    ended = _run_ended(api, execution_id)
+    assert ended["state"] == "failed" and said in ended["error_message"], ended
+    assert api.get(f"/executions/{execution_id}/jobs").json() == []
+
+
+def _run_ended(api: httpx.Client, execution_id: str) -> Dict[str, Any]:
     deadline = time.monotonic() + MAX_WAIT
     stats: Dict[str, Any] = {}
     while stats.get("state") not in ("completed", "failed") and time.monotonic() < deadline:
         stats = api.get(f"/executions/{execution_id}/stats").json()
         time.sleep(POLL_INTERVAL)
+    return stats
+
+
+def _ended(api: httpx.Client, execution_id: str) -> Dict[str, Any]:
+    """The run's only job, once the run has ended."""
+    stats = _run_ended(api, execution_id)
     jobs = api.get(f"/executions/{execution_id}/jobs").json()
     assert len(jobs) == 1, stats
     return {**jobs[0], "run_state": stats["state"]}
 
 
-def _received(run: str, day: str) -> List[int]:
-    items = httpx.get(f"{MOCK_HTTP_URL}/items/{run}-{day}", timeout=10.0).json()["received"]
-    return sorted(int(item["item_id"]) for item in items)
+def _received(folder: str) -> List[str]:
+    items = httpx.get(f"{MOCK_HTTP_URL}/items/{folder}", timeout=10.0).json()["received"]
+    return sorted(item["item_id"] for item in items)
 
 
 @pytest.mark.parametrize(
@@ -145,7 +206,7 @@ def test_a_job_parked_with_a_date_goes_on_with_it(
     ended = _ended(api, execution_id)
     assert ended["run_state"] == "completed", ended
     # Each delivery built its address from the date; the second read it back from the job's row.
-    assert _received(run, sent_for) == list(range(1, 16))
+    assert _received(f"{run}-{sent_for}") == FIFTEEN
     assert ended["stats"]["record_rate_parks"] == 1, ended["stats"]
     assert bool(ended["stats"].get("transformed_per_slice")) is sliced
     # The run its end hook started with the date itself, after this one was saved as completed.
@@ -168,7 +229,7 @@ def test_a_date_that_cannot_be_saved_keeps_the_job_in_one_delivery(
 
     ended = _ended(api, execution_id)
     assert ended["run_state"] == "completed", ended
-    assert _received(run, "2026-12-27") == list(range(1, 16))
+    assert _received(f"{run}-2026-12-27") == FIFTEEN
     assert not ended["stats"].get("record_rate_parks"), ended["stats"]
     assert _log_line("record_rate_park_unavailable", execution_id)["log.level"] == "warning"
 
@@ -180,6 +241,13 @@ def test_a_job_with_text_that_is_no_day_fails_and_names_it(api: httpx.Client) ->
     assert "Parameter 'day' must be a date as YYYY-MM-DD" in ended["error_message"]
 
 
+def test_a_datetime_without_a_zone_starts_no_other_pipeline(api: httpx.Client) -> None:
+    sent = {"day": "2026-12-27", "run": uuid.uuid4().hex[:8], "how": "start"}
+    ended = _ended(api, _started(api, PARKED, sent))
+    assert ended["run_state"] == "failed", ended
+    assert "'since' must be a date and time with a zone, got a datetime" in ended["error_message"]
+
+
 def test_reflowfy_test_gives_the_hooks_the_date(check_postgres: Any) -> None:
     args = ["test", OBJECTS, "--dry-run", "--no-input", "--json", "-p", "day=2026-12-27"]
     env = {"PIPELINE_MODULE": "tests.e2e.test_pipelines"}
@@ -188,6 +256,25 @@ def test_reflowfy_test_gives_the_hooks_the_date(check_postgres: Any) -> None:
     # Its step counts with the day: text there would have failed it.
     (batch,) = json.loads(result.stdout)["batches"]
     assert (batch["records_fetched"], batch["records_out"]) == (1, 1)
+
+
+def test_a_fixture_saves_a_moment_a_job_and_a_step_made(
+    check_postgres: Any, tmp_path: Path
+) -> None:
+    saved = tmp_path / "windows.json"
+    night = ["-p", "since=2026-10-24T23:00:00Z", "-p", "until=2026-10-25T01:00:00Z"]
+    record = ["--save-fixture", str(saved), "--freeze-step", "e2e_windows_hour", *night]
+    for args in (record, ["--fixture", str(saved)]):
+        command = ["test", WINDOWS, "--dry-run", "--no-input", *args]
+        result = CliRunner().invoke(
+            app, command, env={"PIPELINE_MODULE": "tests.e2e.test_pipelines"}
+        )
+        assert result.exit_code == 0, result.output
+    fixture = json.loads(saved.read_text())
+    two = "2026-10-25T02:00:00+02:00"
+    assert fixture["job_params"] == [{"until": two}, {"since": two}]
+    written = [{"until": "2026-10-25T01:59:59+02:00"}, {"until": "2026-10-25T02:59:59+02:00"}]
+    assert fixture["step_params"] == {"e2e_windows_hour": written}
 
 
 def test_a_wrong_declared_date_starts_no_run(api: httpx.Client) -> None:

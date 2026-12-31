@@ -1,0 +1,79 @@
+feature = "A parameter annotated datetime: every hook gets a moment on the pipeline's clock, counted in real time"
+plan = "docs/plans/datetime-objects.md"
+step = 2
+
+[[cover]]
+what = """On every way in each hook gets a datetime in the pipeline's timezone, Israel time when it names
+none; the SQL query, the run's row and a parked job hold text. Text without a zone starts no run,
+and a wrong date the pipeline puts in a job fails the run before any job is sent."""
+crosses = "services"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/moments.py",
+    "reflowfy/core/runtime_params.py",
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/testing/runner.py",
+]
+unit = [
+    "tests/unit/test_datetime_objects.py::TestEveryWayIn::test_every_hook_gets_it_on_the_pipelines_clock",
+    "tests/unit/test_datetime_objects.py::TestEveryWayIn::test_two_pipelines_of_one_params_type_have_their_own_zones",
+    "tests/unit/test_datetime_objects.py::TestEveryWayIn::test_one_put_in_a_job_is_on_the_pipelines_clock_there",
+    "tests/unit/test_datetime_objects.py::TestEveryWayIn::test_a_wrong_one_computed_from_it_is_refused_while_the_jobs_are_planned",
+    "tests/unit/test_datetime_objects.py::TestEveryWayIn::test_a_parked_job_holds_its_text",
+    "tests/unit/test_datetime_objects.py::TestEveryWayIn::test_a_fixture_holds_one_the_code_made",
+    "tests/unit/test_datetime_objects.py::TestEveryWayIn::test_text_without_a_zone_fails_the_job_and_names_it",
+    "tests/unit/test_datetime_objects.py::TestSources::test_a_query_is_bound_its_text",
+    "tests/unit/test_datetime_objects.py::TestADeclaration::test_a_wrong_moment_starts_no_run",
+]
+e2e = [
+    "tests/e2e/test_date_params.py::test_every_hook_gets_a_declared_datetime_on_the_pipelines_clock",
+    "tests/e2e/test_date_params.py::test_a_datetime_without_a_zone_starts_no_run",
+    "tests/e2e/test_date_params.py::test_a_wrong_date_put_in_a_job_fails_the_run_while_it_is_planned",
+    "tests/e2e/test_date_params.py::test_a_fixture_saves_a_moment_a_job_and_a_step_made",
+]
+
+[cover.observability]
+none = "no new outcome: a refused run is the 422 there is, and a job with other text fails with an error that names the parameter"
+
+[[cover]]
+what = """It counts and compares in real time, so windows over a clock change have no gap and no
+overlap, and it is an ordinary datetime beside any other."""
+crosses = "services"
+source = ["reflowfy/core/moments.py"]
+unit = [
+    "tests/unit/test_datetime_objects.py::TestCountingWithIt::test_an_hour_is_an_hour_on_the_nights_the_clock_changes",
+    "tests/unit/test_datetime_objects.py::TestCountingWithIt::test_windows_leave_no_gap_and_no_overlap",
+    "tests/unit/test_datetime_objects.py::TestCountingWithIt::test_another_zone_is_what_python_says",
+    "tests/unit/test_datetime_objects.py::TestCountingWithIt::test_it_is_a_datetime_beside_any_other",
+    "tests/unit/test_datetime_objects.py::TestCountingWithIt::test_the_first_and_the_last_datetime_are_beside_it_too",
+]
+e2e = ["tests/e2e/test_date_params.py::test_a_job_for_each_real_hour_of_the_night_the_clock_goes_back"]
+
+[cover.observability]
+none = "arithmetic on a value, no outcome"
+
+[[cover]]
+what = """A wrong declaration, zone or start says what to write; an attribute timezone of the
+author's own on a pipeline without such a parameter is not looked at."""
+crosses = "services"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/authoring_checks.py",
+    "reflowfy/core/pipeline_starts.py",
+    "reflowfy/factories/source_factory.py",
+]
+unit = [
+    "tests/unit/test_datetime_objects.py::TestADeclaration::test_a_wrong_one_says_what_to_write",
+    "tests/unit/test_datetime_objects.py::TestADeclaration::test_a_wrong_zone_of_the_pipeline_does_not_register",
+    "tests/unit/test_datetime_objects.py::TestADeclaration::test_a_default_is_checked_in_the_pipelines_zone",
+    "tests/unit/test_datetime_objects.py::TestADeclaration::test_a_timezone_of_the_authors_own_is_not_looked_at",
+    "tests/unit/test_datetime_objects.py::TestEveryWayIn::test_one_handed_to_another_pipeline_is_text",
+    "tests/unit/test_datetime_objects.py::TestSources::test_a_datetime_of_the_authors_own_in_a_config_says_what_to_write",
+]
+e2e = [
+    "tests/e2e/test_date_params.py::test_a_datetime_without_a_zone_starts_no_other_pipeline",
+    "tests/e2e/cli/test_date_params.py::test_validate_lists_every_wrong_object",
+]
+
+[cover.observability]
+none = "messages of errors that were there, or that stop a pipeline from loading, which discovery logs"

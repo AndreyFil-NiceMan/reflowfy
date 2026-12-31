@@ -383,7 +383,7 @@ class TestADeclaration:
         with pytest.raises((ValueError, TypeError)) as refused:
             params_from_typeddict(declared)
         assert str(refused.value) == told or (
-            told is None and "list, dict or date" in str(refused.value)
+            told is None and "list, dict, date or datetime" in str(refused.value)
         )
 
     def test_by_hand_it_is_text(self) -> None:

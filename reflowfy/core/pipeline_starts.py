@@ -144,7 +144,10 @@ def check_target(
             f"{owner}: {pipeline!r} is not a PushPipeline, it has no records input. "
             "Pass params only."
         )
-    given = sent_params(params or {})
+    try:
+        given = sent_params(params or {})
+    except ValueError as wrong:
+        raise PipelineStartError(f"{owner}: {wrong}") from None
     if RECORDS_PARAM in given and pushes:
         raise PipelineStartError(f"{owner}: pass the records as records=, not in params")
     given = dict(zip(given, _json_copy(owner, "param", list(given.values()))))
