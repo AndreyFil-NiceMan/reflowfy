@@ -5,11 +5,10 @@ import inspect
 import json
 import logging
 import re
-from abc import ABCMeta, abstractmethod
+from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import (
-    TYPE_CHECKING,
     Any,
     ClassVar,
     Dict,
@@ -77,24 +76,7 @@ def with_positive_ints(owner: str, config: Dict[str, Any], *names: str) -> Dict[
     return checked
 
 
-class _SourceMeta(ABCMeta):
-    """Gives every source a parameter's date (``day: date``) as its text, whoever builds it and
-    however it keeps it: a worker rebuilds the source from JSON, so it could get nothing else,
-    and a test and a lookup inside a step must see what a worker sees."""
-
-    if not TYPE_CHECKING:  # a type checker would take its Any for what a constructor returns
-
-        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-            return super().__call__(*as_text(args), **as_text(kwargs))
-
-        @property
-        def __signature__(cls) -> inspect.Signature:
-            # Python reads a class's signature from __call__ where its metaclass has one.
-            own = inspect.signature(cls.__init__)
-            return own.replace(parameters=list(own.parameters.values())[1:])
-
-
-class BaseSource(metaclass=_SourceMeta):
+class BaseSource(ABC):
     """
     Base class for all data sources.
 
@@ -141,7 +123,9 @@ class BaseSource(metaclass=_SourceMeta):
         Args:
             config: Source-specific configuration
         """
-        self.config = config
+        # A parameter's date as its text: a worker rebuilds the source from JSON, so it gets
+        # nothing else, and a lookup inside a step must read the same.
+        self.config: Dict[str, Any] = as_text(config)
 
     @classmethod
     def from_config(cls: "type[_S]", config: Dict[str, Any]) -> _S:
@@ -354,6 +338,7 @@ class ConnectedSource(BaseSource, Generic[_C]):
     built from (:meth:`connection_settings`) and how (:meth:`_connect`)."""
 
     def __init__(self, config: Dict[str, Any]):
+        config = as_text(config)
         self._checked_config(
             {k: v for k, v in config.items() if not (isinstance(v, str) and has_template(v))}
         )

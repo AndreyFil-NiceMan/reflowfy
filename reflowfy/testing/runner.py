@@ -26,7 +26,7 @@ from typing import (
 
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.literal import literal_params
-from reflowfy.core.moments import check_own_dates, plain_moments
+from reflowfy.core.moments import check_own_dates, plain_moments, read_back
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import PushPipeline
@@ -185,7 +185,8 @@ class _Watcher:
     """Tells the session which step is running, swaps in frozen steps, and keeps what the ones
     to freeze returned and wrote to ``runtime_params`` (``--freeze-step``, recording)."""
 
-    def __init__(self, session: Session, hooks: StepHooks) -> None:
+    def __init__(self, session: Session, hooks: StepHooks, pipeline: Any) -> None:
+        self._pipeline = pipeline
         self._session = session
         self._hooks = hooks
         self.job = 0
@@ -207,9 +208,8 @@ class _Watcher:
         use = self._use
         self._session.current_step = name
         if name in hooks.frozen:
-            return _FrozenStep(
-                name, _of_job(hooks.outputs.get(use), job), _of_job(hooks.written.get(use), job)
-            )
+            written = read_back(self._pipeline, _of_job(hooks.written.get(use), job) or {})
+            return _FrozenStep(name, _of_job(hooks.outputs.get(use), job), written)
         return step
 
     def running(self, runtime_params: Dict[str, Any]) -> None:
@@ -348,7 +348,7 @@ def execute(
     ``depth`` is the run's place in a chain of started pipelines (0: started by a user).
     """
     result = PipelineResult(pipeline=fork.name, params=flat)
-    watcher = _Watcher(session, hooks or StepHooks())
+    watcher = _Watcher(session, hooks or StepHooks(), fork)
     refused_before = len(session.refused)  # one mock_http session can serve several runs
     capture = CaptureDestination()
     # The manager's merge, so a job sees what it would in production (a PushPipeline

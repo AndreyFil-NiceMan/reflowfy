@@ -11,9 +11,11 @@ source = [
     "reflowfy/core/moments.py",
     "reflowfy/core/runtime_params.py",
     "reflowfy/execution/job_runner.py",
+    "reflowfy/testing/runner.py",
 ]
 unit = [
     "tests/unit/test_date_objects.py::TestEveryWayIn::test_every_hook_gets_the_date",
+    "tests/unit/test_date_objects.py::TestEveryWayIn::test_a_date_a_frozen_step_wrote_is_one_for_the_hooks_after_it",
     "tests/unit/test_date_objects.py::TestEveryWayIn::test_a_default_is_text_and_reaches_the_hooks_as_a_date",
     "tests/unit/test_date_objects.py::TestTheValue::test_what_is_computed_from_it_is_one_too",
     "tests/unit/test_date_objects.py::TestADeclaration::test_a_wrong_day_starts_no_run",
@@ -29,17 +31,20 @@ none = "no new outcome: a refused run is the 422 there is, and a job with other 
 
 [[cover]]
 what = """A source gets a parameter's date as its text, the same in a test, on a worker and in a lookup
-inside a step, whatever way the source keeps its arguments; SQL binds the text. A date the author made
+inside a step; its own constructor gets the date. SQL binds the text. A date the author made
 is bound as it is, as before."""
 crosses = "services"
 source = [
     "reflowfy/sources/base.py",
+    "reflowfy/sources/step_fetch.py",
     "reflowfy/sources/sql.py",
     "reflowfy/core/moments.py",
 ]
 unit = [
     "tests/unit/test_date_objects.py::TestSources::test_a_source_gets_its_text_in_a_test_on_a_worker_and_in_a_step",
+    "tests/unit/test_date_objects.py::TestSources::test_a_sources_own_constructor_gets_the_date",
     "tests/unit/test_date_objects.py::TestSources::test_a_query_is_bound_its_text",
+    "tests/unit/test_date_objects.py::TestSources::test_a_query_of_the_authors_own_is_bound_it",
     "tests/unit/test_date_objects.py::TestSources::test_a_date_of_the_authors_own_is_bound_as_it_is",
     "tests/unit/test_date_objects.py::TestSources::test_a_planned_record_holds_its_text",
     "tests/unit/test_date_objects.py::TestTheValue::test_it_is_written_as_text_wherever_it_is",
@@ -53,16 +58,19 @@ none = "a value's form in a query; nothing is dropped or decided"
 
 [[cover]]
 what = """A job its record rate limit parks goes on with the date, and is still transformed slice by
-slice. A date a step put under a key nothing declares keeps the job in one delivery, and the log says so."""
+slice. A date a step put under a key nothing declares, or other text it put in a declared one, keeps the job in
+one delivery, and the log says so."""
 crosses = "workers"
 source = [
     "reflowfy/worker/executor.py",
+    "reflowfy/worker/parking.py",
     "reflowfy/execution/job_runner.py",
     "reflowfy/core/moments.py",
 ]
 unit = [
     "tests/unit/test_transform_per_slice.py::test_a_parked_job_goes_on_with_the_date_it_had",
     "tests/unit/test_transform_per_slice.py::test_a_date_a_step_put_elsewhere_keeps_the_job_in_one_delivery",
+    "tests/unit/test_transform_per_slice.py::test_a_declared_date_a_step_overwrote_loses_no_records",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_job_with_a_date_is_still_transformed_per_slice",

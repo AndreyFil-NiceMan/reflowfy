@@ -4,6 +4,7 @@ everywhere else, and a moment on a pipeline's own clock
 
 import operator
 import re
+import sqlite3
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, cast
 from zoneinfo import ZoneInfo
@@ -19,6 +20,10 @@ class ParamDate(date):
 
     # Without an own __dict__: to_json_safe would write that ({}), not the day.
     __slots__ = ()
+
+
+# sqlite3 looks up how to bind a value by its exact type, so it refused this one.
+sqlite3.register_adapter(ParamDate, ParamDate.isoformat)
 
 
 #: Exact types that hold no date: skipped without a call, since every job's records pass here.
@@ -87,11 +92,30 @@ def check_own_dates(pipeline: Any, params: Dict[str, Any]) -> None:
         with_objects(pipeline, params)
 
 
+def read_back(pipeline: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """What a frozen step wrote to the params, read from its fixture: :func:`with_objects`
+    without the check, since the step may have written anything."""
+    declared = {param.name: param for param in _object_params(pipeline)}
+    return {k: declared[k].for_hooks(v) if k in declared else v for k, v in params.items()}
+
+
 def without_objects(pipeline: Any, params: Dict[str, Any]) -> Dict[str, Any]:
     """The reverse of :func:`with_objects`, for params saved in a job's row. Only declared
-    keys: a date under another one would not come back as a date."""
-    names = {param.name for param in _object_params(pipeline)}
-    return {k: as_text(v) if k in names else v for k, v in params.items()}
+    keys: a date under another one would not come back as a date.
+
+    Raises:
+        ValueError: a step put something else in a declared date (its text, a ``datetime``):
+            it would not come back the same.
+    """
+    saved = dict(params)
+    for param in _object_params(pipeline):
+        value = saved.get(param.name)
+        if value is None:
+            continue
+        if not isinstance(value, date) or isinstance(value, datetime):
+            raise ValueError(f"'{param.name}' is declared a date and holds {type(value).__name__}")
+        saved[param.name] = value.isoformat()
+    return saved
 
 
 def zone_named(name: Any) -> Optional[ZoneInfo]:

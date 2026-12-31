@@ -3,7 +3,7 @@
 import copy
 import json
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional, Union, cast
+from typing import Any, Callable, Dict, List, Optional, Protocol, Union, cast
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -127,6 +127,18 @@ class TestEveryWayIn:
         run("day_ways")
         assert SEEN and set(SEEN.values()) == {DAY}, SEEN
 
+    def test_a_date_a_frozen_step_wrote_is_one_for_the_hooks_after_it(self) -> None:
+        @transformation("day_before")
+        def day_before(records: List[Any], runtime_params: Any) -> List[Any]:
+            runtime_params["day"] -= timedelta(days=1)
+            return records
+
+        pipeline("day_frozen", define_transformations=lambda self, records, params: [day_before])
+        fixture = record_fixture("day_frozen", params={"day": SENT}, freeze_steps=["day_before"])
+        SEEN.clear()
+        assert replay(fixture).error is None
+        assert SEEN["destination"] == date(2026, 12, 26)
+
     def test_a_default_is_text_and_reaches_the_hooks_as_a_date(self) -> None:
         class Defaults(RuntimeParams, total=False):
             day: Annotated[NotRequired[Optional[date]], Param(default=SENT)]
@@ -202,6 +214,28 @@ class TestSources:
         rebuilt = SourceFactory.from_descriptor(wire)
         assert run_job_records(rebuilt, made, {"day": SENT})[1] == [row, row]
 
+    def test_a_sources_own_constructor_gets_the_date(self) -> None:
+        class HasRegion(Protocol):
+            region: str
+
+        class ReadsTheDay(BaseSource, HasRegion):
+            def __init__(self, day: date) -> None:
+                super().__init__({"year": day.year, "days": [day]})
+
+            def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> List[Any]:
+                return [self.config]
+
+            def health_check(self) -> bool:
+                return True
+
+        source = ReadsTheDay(ParamDate(2026, 12, 27))
+        assert source.fetch({}) == [{"year": 2026, "days": [SENT]}]
+
+    def test_a_query_of_the_authors_own_is_bound_it(self) -> None:
+        with create_engine("sqlite://").connect() as db:
+            bound = db.execute(text("SELECT :day"), {"day": ParamDate(2026, 12, 27)}).scalar()
+        assert bound == SENT
+
     def test_a_query_is_bound_its_text(self, tmp_path: Any) -> None:
         url = f"sqlite:///{tmp_path}/days.db"
         with create_engine(url).begin() as db:
@@ -266,7 +300,7 @@ class TestADeclaration:
             (Annotated[date, Param(format="date")], "D.day is a date already: leave out format="),
             (
                 Annotated[date, Param(timezone="Asia/Jerusalem")],
-                'D.day: timezone= and text_format= are for format="datetime"',
+                "D.day is a day: leave out timezone= and text_format=",
             ),
             (
                 Annotated[date, Param(default=DAY)],
@@ -276,6 +310,15 @@ class TestADeclaration:
                 Annotated[date, Param(default="today")],
                 "D.day has a default that fails: Parameter 'day' must be a date as YYYY-MM-DD, "
                 "got 'today'",
+            ),
+            (
+                Annotated[date, Param(text_format="%d/%m")],
+                "D.day is a day: leave out timezone= and text_format=",
+            ),
+            (
+                List[date],
+                "D.day is annotated List[datetime.date]: its dates reach the hooks as text. "
+                "Take a list of str and read them in the pipeline.",
             ),
             (Union[date, int], None),
         ],

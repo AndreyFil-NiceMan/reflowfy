@@ -31,7 +31,6 @@ from reflowfy.core.execution_context import build_flat_runtime_params_from_metad
 from reflowfy.core.delivery import acknowledged_scope, delivering, delivery_scope
 from reflowfy.core.registry import PipelineNotFoundError, pipeline_registry
 from reflowfy.core.literal import literal, unmark_records
-from reflowfy.core.moments import without_objects
 from reflowfy.core.retry import count_retries
 from reflowfy.core.runtime_params import PUSHED_RECORDS
 from reflowfy.core.secrets import mask_error_text
@@ -646,12 +645,12 @@ class WorkerExecutor(JobParking):
             plan = ParkPlan(
                 records=slices.records,
                 records_input=stats.records_input,
-                runtime_params=without_objects(pipeline, slices.params),
+                runtime_params=slices.params,
                 starts=[],
                 untransformed=True,
                 steps=slices.steps,
             )
-            if not await self._save_park_plan(job_id, stats.claim_token, plan):
+            if not await self._save_park_plan(job_id, stats.claim_token, plan, pipeline=pipeline):
                 raise RuntimeError(
                     "Cannot send part of a job without saving the records it has left"
                 )
@@ -707,11 +706,16 @@ class WorkerExecutor(JobParking):
         saved = ParkPlan(
             records=records + remainder if remainder else records,
             records_input=stats.records_input,
-            runtime_params=without_objects(pipeline, runtime_params),
+            runtime_params=runtime_params,
             starts=starts.requests if starts is not None else [],
         )
         if not await self._save_park_plan(
-            job_id, stats.claim_token, saved, execution_id=execution_id, kept=stats.kept
+            job_id,
+            stats.claim_token,
+            saved,
+            pipeline=pipeline,
+            execution_id=execution_id,
+            kept=stats.kept,
         ):
             if remainder:
                 raise RuntimeError(

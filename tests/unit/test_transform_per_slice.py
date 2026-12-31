@@ -1074,3 +1074,30 @@ async def test_a_date_a_step_put_elsewhere_keeps_the_job_in_one_delivery(
     assert _job(db).state == "completed" and _ids(out.sent) == list(range(12))
     (told,) = _events(caplog, "record_rate_park_unavailable")
     assert told.reason == "not_json"
+
+
+@pytest.mark.parametrize(
+    ("written", "parks"),
+    [(lambda day: f"{day:%d/%m/%Y}", False), (lambda day: date(2026, 1, 1), True)],
+)
+async def test_a_declared_date_a_step_overwrote_loses_no_records(
+    db, db_file, monkeypatch, caplog, written, parks
+):
+    @transformation("slice_overwrite")
+    def overwrite(records: Any, params: Any) -> Any:
+        params["day"] = written(params["day"])
+        return records
+
+    out = _Sent()
+    parameters = params_from_typeddict(_DayParams)
+    _use(monkeypatch, out, [overwrite], get_all_parameters=lambda: parameters)
+    payload = _payload()
+    payload["metadata"]["runtime_params"] = {"day": "2026-12-27"}
+
+    assert await _run(db_file, payload) is True
+    assert (_job(db).state == "pending") is parks
+    # Text would be refused by the next delivery, after the first had sent its records.
+    assert len(_events(caplog, "record_rate_park_unavailable")) == (not parks)
+    if parks:
+        await _finish(db, db_file, payload)
+    assert _job(db).state == "completed" and _ids(out.sent) == list(range(12))

@@ -791,6 +791,13 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             # isinstance() and the `param_type in (list, dict)` body/query split
             # both need a bare runtime type, so list[int] must collapse to list.
             param_type = get_origin(hint) or hint
+            if param_type in (list, dict) and any(
+                isinstance(arg, type) and issubclass(arg, date) for arg in get_args(hint)
+            ):
+                raise TypeError(
+                    f"{params_type.__name__}.{key} is annotated {_hint_name(hint)}: its dates "
+                    "reach the hooks as text. Take a list of str and read them in the pipeline."
+                )
             if param_type is date:
                 _check_date_marker(f"{params_type.__name__}.{key}", marker)
                 param_type, as_object = str, True
@@ -845,6 +852,8 @@ def _check_date_marker(where: str, marker: Param) -> None:
     """``ValueError`` for a ``Param()`` that does not fit a ``day: date``."""
     if marker.format is not None:
         raise ValueError(f"{where} is a date already: leave out format=")
+    if marker.timezone is not None or marker.text_format is not None:
+        raise ValueError(f"{where} is a day: leave out timezone= and text_format=")
     if isinstance(marker.default, date):
         raise ValueError(f'{where}: write the default as text, as "2026-12-27"')
 

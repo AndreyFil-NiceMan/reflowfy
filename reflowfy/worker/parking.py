@@ -46,6 +46,7 @@ from typing import Any, Dict, List, Optional, Sequence, cast
 
 from sqlalchemy import insert, select, update
 
+from reflowfy.core.moments import without_objects
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import RecordDestination, all_targets
 from reflowfy.execution.kept_records import KeptRecord
@@ -256,6 +257,7 @@ class JobParking(JobStore):
         claim_token: Optional[str],
         plan: ParkPlan,
         *,
+        pipeline: Any = None,
         execution_id: str = "",
         kept: Sequence[KeptRecord] = (),
     ) -> bool:
@@ -264,6 +266,7 @@ class JobParking(JobStore):
         in one delivery."""
         chunked = park_chunks()
         try:
+            plan.runtime_params = without_objects(pipeline, plan.runtime_params)
             value = await asyncio.to_thread(lambda: plan.encode(chunked=chunked))
         except (TypeError, ValueError) as exc:
             if chunked:
