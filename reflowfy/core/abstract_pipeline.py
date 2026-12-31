@@ -1500,8 +1500,9 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     def apply_defaults(self, runtime_params: P) -> P:
         """
         Apply default values to runtime parameters, and give each day as a ``date`` where it
-        is declared so, and each moment in its parameter's ``timezone`` and ``text_format``. Every way to run a pipeline comes
-        through here before it validates, some twice, and then through ``plain_moments``.
+        is declared so, and each moment in its parameter's ``timezone`` and ``text_format``.
+        Every way to run a pipeline comes through here before it validates, some twice, and
+        then through ``plain_moments``.
 
         Args:
             runtime_params: User-provided parameters
