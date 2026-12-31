@@ -13,6 +13,7 @@ MOCK_HTTP_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091")
 NAME = "e2e_date_params"
 ZONED = "e2e_zoned_params"
 WRITTEN = "e2e_written_params"
+OBJECTS = "e2e_date_objects"
 MAX_WAIT = 90
 
 
@@ -93,6 +94,24 @@ def test_every_hook_gets_a_moment_written_the_pipelines_way(api: httpx.Client) -
     assert _end_hook_got(execution_id) == {"since": "2026-12-27 17:30:00"}
     row = api.get(f"/executions/{execution_id}/stats").json()["runtime_params"]
     assert {key: row[key] for key in sent} == sent
+
+
+def test_every_hook_gets_a_declared_date_as_a_date(api: httpx.Client) -> None:
+    execution_id = _started(api, OBJECTS, {"day": "2026-12-27"})
+
+    got = _destination_got(execution_id)
+    # The query was planned and read with the day as text; the hooks counted with a date.
+    assert [(row["data"]["id"], row["before"]) for row in got["rows"]] == [(2, "26/12/2026")]
+    assert (got["at_source"], got["day"], got["week"]) == ("Sunday", "2026-12-27", 52)
+    assert _end_hook_got(execution_id) == {"after": "2026-12-28"}
+    stored = api.get(f"/executions/{execution_id}/stats").json()["runtime_params"]
+    assert stored["day"] == "2026-12-27"
+
+
+def test_a_wrong_declared_date_starts_no_run(api: httpx.Client) -> None:
+    answer = api.post(f"/pipelines/{OBJECTS}/run", params={"day": "2026-02-30"})
+    assert answer.status_code == 422, answer.text
+    assert "Parameter 'day' must be a date as YYYY-MM-DD, got '2026-02-30'" in answer.text
 
 
 def test_text_already_written_the_pipelines_way_starts_no_run(api: httpx.Client) -> None:

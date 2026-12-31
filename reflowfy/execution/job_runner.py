@@ -56,6 +56,7 @@ from reflowfy.core.exceptions import (
     pipeline_step,
 )
 from reflowfy.core.literal import literal, literal_params, own_records, unmark_records
+from reflowfy.core.moments import with_objects, without_objects
 from reflowfy.core.pipeline_starts import PipelineStartError
 from reflowfy.core.planning import PlannedJob
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS, PUSHED_RECORDS
@@ -489,7 +490,8 @@ class JobSlices:
         choice = getattr(pipeline, "transform_per_slice", None)
         if choice is False or len(records) <= self.size:
             return False
-        if not await asyncio.to_thread(self.can_save, records, runtime_params):
+        saved = without_objects(pipeline, runtime_params)
+        if not await asyncio.to_thread(self.can_save, records, saved):
             return False
         if choice is not True:
             self.steps = await per_record_steps(pipeline, records, runtime_params, self.size)
@@ -754,13 +756,19 @@ async def resume_whole_job_async(
     return upcoming, routed, [route] if route is not None else [], destination
 
 
+def read_params(pipeline: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """The params of a job message or row as the hooks get them: neither keeps the marks of
+    :func:`literal_params`, nor a declared date as an object."""
+    return with_objects(pipeline, literal_params(pipeline, params))
+
+
 async def resume_job_slice_async(
     pipeline: Any, slices: JobSlices, runtime_params: Dict[str, Any]
 ) -> Tuple[List[Any], List[Any], List[AppliedStep], Any]:
     """:func:`run_job_records_async` for the next slice of a job already fetched."""
     applied: List[AppliedStep] = []
-    # The marks did not survive the job row (the slice's records: ``slices.read``).
-    slices.params = await asyncio.to_thread(literal_params, pipeline, slices.params)
+    # As read from the job row (the slice's records: ``slices.read``).
+    slices.params = await asyncio.to_thread(read_params, pipeline, slices.params)
     try:
         with job_fetches(), attempt_scope():
             taken, routed, destination = await _run_slice(pipeline, slices, runtime_params, applied)
@@ -811,8 +819,7 @@ async def run_job_records_async(
     With ``slices`` (the worker, under a record rate limit) only the job's first slice
     is transformed when the job can be sliced: ``slices.active`` says so afterwards.
     """
-    # The marks did not survive the job message.
-    runtime_params.update(await asyncio.to_thread(literal_params, pipeline, runtime_params))
+    runtime_params.update(await asyncio.to_thread(read_params, pipeline, runtime_params))
     with job_fetches():
         return await _run_job(source, pipeline, runtime_params, limit, routing_window, slices)
 

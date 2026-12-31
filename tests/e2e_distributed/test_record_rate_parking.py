@@ -146,6 +146,24 @@ class TestSlicesKeepTheRate:
         (step,) = [s for s in job["stats"]["steps"] if s["name"] == "dist_record_rate_grow"]
         assert (step["records_in"], step["records_out"]) == (60, 60), job["stats"]["steps"]
 
+    def test_a_job_with_a_date_is_still_transformed_per_slice(
+        self, manager: Manager, sink: Sink, channel: str, params: Params
+    ):
+        # Every step counts with the date: one that came back from the row as text would fail.
+        execution = manager.run(
+            PIPELINE,
+            params(total=60, per_job=60, grow=10, day="2026-12-27"),
+            record_rate_limit=120,
+        )
+
+        stats = manager.wait(execution, timeout=180)
+
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, range(1, 61))
+        job = _job(manager, execution)
+        assert job["stats"]["transformed_per_slice"] is True, job["stats"]
+        assert job["stats"]["record_rate_parks"] == 2, job["stats"]
+
 
 @pytest.mark.chaos
 class TestChaos:

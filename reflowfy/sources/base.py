@@ -5,10 +5,11 @@ import inspect
 import json
 import logging
 import re
-from abc import ABC, abstractmethod
+from abc import ABCMeta, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import (
+    TYPE_CHECKING,
     Any,
     ClassVar,
     Dict,
@@ -30,6 +31,7 @@ from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import redact_config
 from reflowfy.core.literal import has_template, literal
+from reflowfy.core.moments import as_text
 from reflowfy.core.types import Records
 from reflowfy.sources.step_fetch import in_fetch_thread, shared_client, wrap_source_class
 
@@ -75,7 +77,24 @@ def with_positive_ints(owner: str, config: Dict[str, Any], *names: str) -> Dict[
     return checked
 
 
-class BaseSource(ABC):
+class _SourceMeta(ABCMeta):
+    """Gives every source a parameter's date (``day: date``) as its text, whoever builds it and
+    however it keeps it: a worker rebuilds the source from JSON, so it could get nothing else,
+    and a test and a lookup inside a step must see what a worker sees."""
+
+    if not TYPE_CHECKING:  # a type checker would take its Any for what a constructor returns
+
+        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+            return super().__call__(*as_text(args), **as_text(kwargs))
+
+        @property
+        def __signature__(cls) -> inspect.Signature:
+            # Python reads a class's signature from __call__ where its metaclass has one.
+            own = inspect.signature(cls.__init__)
+            return own.replace(parameters=list(own.parameters.values())[1:])
+
+
+class BaseSource(metaclass=_SourceMeta):
     """
     Base class for all data sources.
 

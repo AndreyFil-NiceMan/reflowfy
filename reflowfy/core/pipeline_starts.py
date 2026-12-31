@@ -20,6 +20,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, cast
 
 from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.moments import sent_params
 from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_TRANSFORMATIONS,
@@ -143,7 +144,7 @@ def check_target(
             f"{owner}: {pipeline!r} is not a PushPipeline, it has no records input. "
             "Pass params only."
         )
-    given = dict(params or {})
+    given = sent_params(params or {})
     if RECORDS_PARAM in given and pushes:
         raise PipelineStartError(f"{owner}: pass the records as records=, not in params")
     given = dict(zip(given, _json_copy(owner, "param", list(given.values()))))

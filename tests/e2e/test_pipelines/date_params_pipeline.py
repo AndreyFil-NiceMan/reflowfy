@@ -1,13 +1,22 @@
 """``e2e_date_params``: a day and a moment, echoed to the mock webhook as the hooks got them.
 ``e2e_zoned_params``: a moment in the pipeline's own zone; every hook reports what it got.
-``e2e_written_params``: moments written the author's way, one of them put into a SQL query."""
+``e2e_written_params``: moments written the author's way, one of them put into a SQL query.
+``e2e_date_objects``: a day as a ``date`` in every hook and as text in the SQL query."""
 
+from datetime import date, timedelta
 from typing import Any, List
 
 import httpx
 from typing_extensions import Annotated, NotRequired, Required
 
-from reflowfy import AbstractPipeline, ExecutionSummary, Param, RuntimeParams, sql_source
+from reflowfy import (
+    AbstractPipeline,
+    ExecutionSummary,
+    Param,
+    RuntimeParams,
+    sql_source,
+    transformation,
+)
 from tests.e2e.test_pipelines.destinations import e2e_http_runtime_params
 from tests.e2e.test_pipelines.framework_gaps_pipelines import SQL_URL, gap_url
 from tests.e2e.test_pipelines.sources import e2e_mock
@@ -98,3 +107,46 @@ class E2EWrittenParams(AbstractPipeline[WrittenParams]):
     ) -> None:
         url = gap_url(summary.execution_id, "zoned")
         httpx.post(url, json={"since": runtime_params["since"]}, timeout=10).raise_for_status()
+
+
+class DayObjectParams(RuntimeParams, total=False):
+    day: Required[date]
+    at_source: Annotated[str, Param(internal=True)]
+
+
+@transformation("e2e_day_before", per_record=True)
+def day_before(record: Any, runtime_params: DayObjectParams) -> Any:
+    before = runtime_params["day"] - timedelta(days=1)
+    return {**record, "before": f"{before:%d/%m/%Y}"}
+
+
+class E2EDateObjects(AbstractPipeline[DayObjectParams]):
+    name = "e2e_date_objects"
+
+    def define_source(self, runtime_params: DayObjectParams) -> Any:
+        runtime_params["at_source"] = f"{runtime_params['day']:%A}"
+        query = """
+            SELECT id FROM (VALUES (1, DATE '2026-12-26'), (2, DATE '2026-12-27')) AS orders (id, day)
+            WHERE day >= {{ day }} AND day >= CAST(:same AS date)
+        """
+        same = runtime_params["day"]
+        return sql_source(SQL_URL, query, params={"same": same}, id_column="id")
+
+    def define_transformations(
+        self, records: List[Any], runtime_params: DayObjectParams
+    ) -> List[Any]:
+        return [day_before]
+
+    def define_destination(self, records: List[Any], runtime_params: DayObjectParams) -> Any:
+        params = {**runtime_params, "week": runtime_params["day"].isocalendar().week}
+        params["day"] = str(runtime_params["day"])
+        return e2e_http_runtime_params(
+            body={"records": records, "rows": records, "runtime_params": params}
+        )
+
+    def on_execution_complete(
+        self, summary: ExecutionSummary, runtime_params: DayObjectParams
+    ) -> None:
+        url = gap_url(summary.execution_id, "zoned")
+        after = runtime_params["day"] + timedelta(days=1)
+        httpx.post(url, json={"after": str(after)}, timeout=10).raise_for_status()

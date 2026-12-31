@@ -78,6 +78,7 @@ from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.core.literal import literal_params
 from reflowfy.core.moments import (
+    ParamDate,
     WrittenMoment,
     moment_in,
     plain_moments,
@@ -435,6 +436,8 @@ class PipelineParameter:
     format: Optional[Literal["date", "datetime"]] = None
     timezone: Optional[str] = None
     text_format: Optional[str] = None
+    as_object: bool = False
+    """The hooks get a ``date``, not its text: ``day: date`` in the params type sets it."""
 
     # Type name mapping for serialization
     _TYPE_NAMES = {
@@ -465,6 +468,11 @@ class PipelineParameter:
         """What is wrong with this declaration's ``format``, or None. ``where`` names the
         parameter. It never raises: a hand-written ``define_parameters()`` is first read after
         registration, where raising would stop the other pipelines too."""
+        if self.param_type is date:
+            return (
+                f"{where}: a date is declared in the params type, {self.name}: date; "
+                'here use str with format="date"'
+            )
         if self.format is not None and self.date_format is None:
             if self.format not in list(_DATE_FORMATS):
                 written = "; for the way it is written: text_format=" * ("%" in str(self.format))
@@ -531,6 +539,9 @@ class PipelineParameter:
     def _date_problem(self, value: Any, expected: _DateFormat) -> Optional[str]:
         must = f"Parameter '{self.name}' must be {expected.wanted}"
         if isinstance(value, date):  # a datetime is one too
+            if self.as_object:
+                is_moment = isinstance(value, datetime)
+                return f"{must}, got a datetime object: use .date()" if is_moment else None
             return f"{must}, got a {type(value).__name__} object: use .isoformat()"
         if not isinstance(value, str):
             return f"{must}, got {type(value).__name__}"
@@ -552,9 +563,13 @@ class PipelineParameter:
         return None if text_format_problem(self.text_format, zone) else zone
 
     def for_hooks(self, value: Any) -> Any:
-        """``value`` as the hooks get it: a moment in the parameter's ``timezone``, written in
-        its ``text_format``. Doing it again changes nothing. What :meth:`validate` refuses is
-        left as it is."""
+        """``value`` as the hooks get it: a day as a ``date``, a moment in the parameter's
+        ``timezone``, written in its ``text_format``. Doing it again changes nothing. What
+        :meth:`validate` refuses is left as it is."""
+        if self.as_object:
+            if value is None or self.validate(value) is not None:
+                return value
+            return ParamDate.fromisoformat(str(value))
         zone = self._zone_to_write_in
         if zone is None or self.date_format is None or self.validate(value) is not None:
             return value
@@ -698,7 +713,6 @@ _PARAM_TYPES = frozenset({str, int, float, bool, list, dict})
 
 # What to write instead of an annotation JSON has no value for.
 _FORMAT_FOR: Dict[Any, str] = {
-    date: ' For a day: Annotated[str, Param(format="date")]',
     datetime: ' For a date and time: Annotated[str, Param(format="datetime")]',
 }
 
@@ -768,6 +782,7 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
 
         choices: Optional[List[Any]] = None
         also_accepts: Tuple[type, ...] = ()
+        as_object = False
         param_type: Any
         if get_origin(hint) is Literal:
             choices = list(get_args(hint))
@@ -776,15 +791,18 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             # isinstance() and the `param_type in (list, dict)` body/query split
             # both need a bare runtime type, so list[int] must collapse to list.
             param_type = get_origin(hint) or hint
+            if param_type is date:
+                _check_date_marker(f"{params_type.__name__}.{key}", marker)
+                param_type, as_object = str, True
             # On 3.14 `Union` is itself a class.
             if param_type in _UNION_ORIGINS:
                 param_type, also_accepts = _union_types(hint)
-            # date, tuple, set, Any...: no JSON or CLI value would ever
+            # tuple, set, Any...: no JSON or CLI value would ever
             # pass the check, so the pipeline could never run. Say so where it is declared.
             if param_type not in _PARAM_TYPES:
                 raise TypeError(
                     f"{params_type.__name__}.{key} is annotated {_hint_name(hint)}: a "
-                    "parameter's type must be str, int, float, bool, list or dict (or a "
+                    "parameter's type must be str, int, float, bool, list, dict or date (or a "
                     "Literal of values, for choices). Take a str and parse it in the pipeline."
                     + _FORMAT_FOR.get(param_type, "")
                 )
@@ -799,9 +817,10 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             default=marker.default,
             choices=choices,
             also_accepts=also_accepts,
-            format=marker.format,
+            format="date" if as_object else marker.format,
             timezone=marker.timezone,
             text_format=marker.text_format,
+            as_object=as_object,
         )
         wrong_format = param.problem(f"{params_type.__name__}.{key}")
         if wrong_format:
@@ -820,6 +839,14 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             raise ValueError(f"{params_type.__name__}.{key} has a default that fails: {problem}")
         params.append(param)
     return params
+
+
+def _check_date_marker(where: str, marker: Param) -> None:
+    """``ValueError`` for a ``Param()`` that does not fit a ``day: date``."""
+    if marker.format is not None:
+        raise ValueError(f"{where} is a date already: leave out format=")
+    if isinstance(marker.default, date):
+        raise ValueError(f'{where}: write the default as text, as "2026-12-27"')
 
 
 def _unwrap(hint: Any) -> Tuple[Any, Optional[Param]]:
@@ -1472,8 +1499,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 
     def apply_defaults(self, runtime_params: P) -> P:
         """
-        Apply default values to runtime parameters, and give each moment in its
-        parameter's ``timezone`` and ``text_format``. Every way to run a pipeline comes
+        Apply default values to runtime parameters, and give each day as a ``date`` where it
+        is declared so, and each moment in its parameter's ``timezone`` and ``text_format``. Every way to run a pipeline comes
         through here before it validates, some twice, and then through ``plain_moments``.
 
         Args:
@@ -1489,7 +1516,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 # A copy: a hook that changed its list in place changed the declared
                 # default, and with it every later run of the process.
                 result[param.name] = copy.deepcopy(param.default)
-            if param.timezone is not None and param.name in result:
+            if (param.as_object or param.timezone is not None) and param.name in result:
                 result[param.name] = param.for_hooks(result[param.name])
 
         return cast(P, result)

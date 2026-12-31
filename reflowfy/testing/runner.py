@@ -26,7 +26,7 @@ from typing import (
 
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.literal import literal_params
-from reflowfy.core.moments import plain_moments
+from reflowfy.core.moments import check_own_dates, plain_moments
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import PushPipeline
@@ -364,6 +364,7 @@ def execute(
                 break
             sub = planned.source
             job_params = _as_sent(merge.job_params(planned))
+            check_own_dates(fork, job_params)
             job = JobResult(
                 index=len(result.jobs),
                 params=job_params,

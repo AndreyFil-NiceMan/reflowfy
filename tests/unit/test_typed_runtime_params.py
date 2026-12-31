@@ -8,7 +8,7 @@ and that pipelines which declare nothing keep working exactly as before.
 
 import re
 import warnings
-from datetime import date
+from datetime import time
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
 import pytest
@@ -102,7 +102,7 @@ class TestDeclarationsNoValueCanSatisfy:
     @pytest.mark.parametrize(
         ("annotation", "shown"),
         [
-            (date, "date"),
+            (time, "time"),
             (Tuple[int, int], "Tuple[int, int]"),
             (Set[str], "Set[str]"),
             (Any, "Any"),

@@ -125,6 +125,15 @@ With `text_format=` the text no longer says its zone, so `apply_defaults` marks 
 `core/moments.py`); only the mark passes the check. After the check, before any hook, call
 `plain_moments`. A new way to run a pipeline needs both.
 
+`day: date` is a `str` parameter with `format="date"` and `as_object` (set only by
+`params_from_typeddict`), so the API, console and CLI see the text form. `apply_defaults` makes the
+`ParamDate`; a job message and a parked plan hold text (`to_json_safe` writes a `ParamDate` by its
+`str()`, which needs `__slots__ = ()`), and `job_runner.read_params` makes objects again. A new
+place that reads params back from JSON calls it; one that saves them calls `without_objects`, which
+writes declared keys only, since another key would come back as text. A source never sees a
+`ParamDate`: `_SourceMeta` writes the text into the arguments of every source built, in a hook, a
+step or a test. The class is the mark: a `date` the author made is bound and passed on as it is.
+
 **Declaring one is the recommended style, not a requirement.** A pipeline with no parameters of its
 own uses `AbstractPipeline[RuntimeParams]`, so nobody needs an empty TypedDict. Every pipeline under
 `pipelines/` and `tests/e2e/test_pipelines/` declares one; an unsubscripted `AbstractPipeline` (many

@@ -26,6 +26,7 @@ from sqlalchemy.sql.elements import BindParameter, TextClause
 
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.literal import unmarked
+from reflowfy.core.moments import as_text
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.sources.base import ConnectedSource, with_positive_ints
 from reflowfy.sources.step_fetch import MAX_THREADS
@@ -699,7 +700,7 @@ class SqlSource(ConnectedSource[Engine]):
                 )
             binds.update(rendered_binds)
         resolved["query"] = strip_trailing_semicolon(query)
-        resolved["params"] = {k: unmarked(v) for k, v in binds.items()}
+        resolved["params"] = {k: as_text(unmarked(v)) for k, v in binds.items()}
         if resolved.get("id_column"):
             id_column = validate_identifier(resolved["id_column"], "id_column")
             if "." in id_column:
