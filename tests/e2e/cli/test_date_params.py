@@ -244,3 +244,42 @@ def test_a_moment_is_written_the_authors_way_in_every_kind_of_test(project: Proj
     project.write("tests/test_shop_time.py", OWN_TEST)
     own = project.pytest("tests/test_shop_time.py")
     assert own.code == 0, str(own)
+
+
+ON_THE_CLOCK = HOOKS + """
+from reflowfy import transformation
+
+
+class SinceParams(RuntimeParams, total=False):
+    since: Required[datetime]
+
+
+@transformation(per_record=True)
+def add_since(record, runtime_params):
+    return {"got": str(runtime_params["since"])}
+
+
+class Since(AbstractPipeline[SinceParams]):
+    name = "cli_dates_since"
+    define_source = Hooks.define_source
+    define_destination = Hooks.define_destination
+
+    def define_transformations(self, records, runtime_params):
+        return [add_since]
+"""
+
+
+def test_a_time_is_typed_on_the_pipelines_clock(project: Project) -> None:
+    project.write_pipeline("cli_dates_since", ON_THE_CLOCK)
+    given = ("test", "cli_dates_since")
+
+    flag = project.cli(*given, "-p", "since=2026-12-27 17:30:00", env=live_env())
+    # Asked: asked again for a day alone, for no such day and for a time the clock shows twice.
+    typed = "2026-12-27\n2026-02-30 10:00\n2026-10-25 01:30\n2026-10-25 01:30 +02:00\n"
+    asked = project.cli(*given, input=typed, env=live_env())
+
+    assert flag.code == 0 and "2026-12-27T17:30:00+02:00" in flag.text, str(flag)
+    assert asked.code == 0 and "2026-10-25T01:30:00+02:00" in asked.text, str(asked)
+    out = " ".join(asked.text.split())
+    assert "date and time in Asia/Jerusalem, as 2026-12-27 17:30:00, required" in out
+    assert "write 2026-10-25T01:30:00+03:00 or 2026-10-25T01:30:00+02:00" in out

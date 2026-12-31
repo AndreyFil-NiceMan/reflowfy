@@ -29,7 +29,7 @@ Fetches a capped sample through the same execution core the worker uses, applies
 | `--dry-run` | Print records instead of sending them. Messages and requests are built all the same: one that cannot be built fails the run (an optional destination only warns and is counted). So does a record rate limit the destination cannot follow. |
 | `-l, --limit N` | Cap records fetched (default 100). |
 | `-v`, `-vv` | Each job's steps, step timings and `runtime_params`; `-vv` shows every record and full tracebacks. |
-| `-p, --param k=v` | Set a parameter without a prompt (repeatable). |
+| `-p, --param k=v` | Set a parameter without a prompt (repeatable). A moment without a zone, `-p since="2026-12-27 17:30:00"`, is on the pipeline's clock ([parameters.md](parameters.md)). |
 | `--no-input` | Never prompt; fail on a missing required parameter. |
 | `--json` | Machine-readable report on stdout; pipeline prints go to stderr. |
 | `--fail-fast` | On a push pipeline, stop at the first failed job. |

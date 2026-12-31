@@ -6,7 +6,7 @@ import sys
 import importlib.util
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, NoReturn, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, NoReturn, Optional, Sequence, Tuple
 
 import typer
 from rich.markup import escape
@@ -14,7 +14,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.literal import literal_params
-from reflowfy.core.moments import plain_moments
+from reflowfy.core.moments import plain_moments, typed_moment, zone_named
 from reflowfy.cli.select import UNSET, interactive, label, select
 from reflowfy.cli.project import components_dir, not_in_project, project_root
 from reflowfy.cli.utils import console, error_text, masked_value
@@ -405,8 +405,7 @@ def collect_params(
                     """wrap it: -p 'records=[{"id": 1}]'[/red]"""
                 )
                 raise typer.Exit(2)
-            params[param.name] = param.coerce(supplied[param.name])
-            problem = _type_problem(param, supplied[param.name], params[param.name])
+            params[param.name], problem = _read_typed(param, supplied[param.name])
             if problem:
                 console.print(f"[red]❌ --param {escape(param.name)}: {escape(problem)}[/red]")
                 raise typer.Exit(2)
@@ -415,7 +414,7 @@ def collect_params(
             )
             continue
 
-        hints = [param.date_format.hint if param.date_format else param.type_name]
+        hints = [_hint(param)]
         if param.choices:
             hints.append("choices: " + ", ".join(label(c) for c in param.choices))
         if param.param_type is list:
@@ -488,8 +487,7 @@ def collect_params(
                     if raw == "" and default_str == "":
                         value = UNSET  # optional, no default: left unset (it was set to "")
                         break
-                    value = param.coerce(raw)
-                    problem = _type_problem(param, raw, value)
+                    value, problem = _read_typed(param, raw)
                     if not problem:
                         break
                     console.print(f"    [red]{escape(problem)} — try again[/red]")
@@ -571,6 +569,35 @@ def _choice_by_number(param: Any, raw: str) -> Any:
         picked = choices[number - 1]
         return picked if isinstance(picked, str) else json.dumps(picked)
     return raw
+
+
+def _clock(param: Any) -> Any:
+    """The zone whose clock a moment without a zone is typed on: a moment's ``timezone``."""
+    return zone_named(param.timezone) if param.format == "datetime" else None
+
+
+def _hint(param: Any) -> str:
+    """What to type for this parameter."""
+    zone = _clock(param)
+    if zone is not None:
+        return f"date and time in {zone.key}, as 2026-12-27 17:30:00"
+    return str(param.date_format.hint if param.date_format else param.type_name)
+
+
+def _read_typed(param: Any, raw: Any) -> Tuple[Any, Optional[str]]:
+    """The value typed for a parameter, and why it cannot be it, or None."""
+    zone = _clock(param)
+    if zone is None:
+        value = param.coerce(raw)
+        return value, _type_problem(param, raw, value)
+    try:
+        value = typed_moment(zone, raw)
+    except ValueError as exc:
+        return raw, f"Parameter '{param.name}': {exc}"
+    problem = _type_problem(param, raw, value)
+    if problem:
+        problem = problem.replace(param.date_format.wanted, f"a {_hint(param)}")
+    return value, problem
 
 
 def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:

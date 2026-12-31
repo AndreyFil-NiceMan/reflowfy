@@ -26,7 +26,7 @@ deleting data, editing the gates.
 | Date | Ruling |
 |---|---|
 | 2026-12-31 | A date parameter is written `since: datetime` or `day: date`, and the hooks get that object. The zone is one attribute of the pipeline, `timezone`, default Israel time (`Asia/Jerusalem`), not a setting per parameter; cron schedules follow it too. `since + timedelta(days=1)` is 24 real hours. The `str` form of 2026-12-30 keeps working. |
-| 2026-12-30 | The pipeline's author sets the zone and the text format in which the hooks get a moment (`timezone=`, `text_format=` in `strftime` codes). Who starts the run picks no zone; callers always send a moment with its zone. |
+| 2026-12-30 | The pipeline's author sets the zone and the text format in which the hooks get a moment (`timezone=`, `text_format=` in `strftime` codes). Who starts the run picks no zone; callers always send a moment with its zone, except a person typing in `reflowfy test`: there a time without one is on the pipeline's clock (2026-12-31). |
 | 2026-12-27 | A date parameter is `Param(format="date")` or `"datetime"`, to the second, and its value is text in Elasticsearch's format. The console's picker is like Kibana's: a calendar, a list of half hours, a field for the exact time. |
 | 2026-12-27 | Failed records of all runs together have one limit in PostgreSQL that the user can change (1 GB); past it a job with failed records fails whole. Their contents are deleted once their retry went well. |
 | 2026-12-26 | Failed records: PostgreSQL stores only the failed ones, with a limit per job; past it the whole job fails. The console has a button that runs only those again. `record_key` on a pipeline names a record in errors and logs. |

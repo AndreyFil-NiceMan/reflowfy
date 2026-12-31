@@ -325,3 +325,36 @@ def moment_in(zone: ZoneInfo, moment: str, text_format: Optional[str]) -> Option
     text = WrittenMoment(_CODES.sub(lambda code: written[code[1]], text_format))
     text.sent = moment
     return text
+
+
+#: A moment as somebody types it: 2026-12-27 17:30, or with its seconds, or with its zone.
+_TYPED = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[ T]([0-9]{2}:[0-9]{2})(:[0-9]{2})? ?(Z|[+-][0-9]{2}:[0-9]{2})?"
+)
+
+
+def typed_moment(zone: ZoneInfo, text: str) -> str:
+    """A typed date and time as a caller sends it: with its zone, or read on that zone's clock.
+    Any other text as it is, for the parameter's own check.
+
+    Raises:
+        ValueError: that clock shows this time twice or not at all, on the night it changes.
+    """
+    parts = _TYPED.fullmatch(text.strip())
+    if parts is None:
+        return text
+    day, minutes, seconds, offset = parts.groups()
+    local = f"{day}T{minutes}{seconds or ':00'}"
+    if offset is not None:
+        return local + offset
+    try:
+        there = datetime.fromisoformat(local).replace(tzinfo=zone)
+    except ValueError:  # no such day or time
+        return text
+    first, second = there.isoformat(), there.replace(fold=1).isoformat()
+    if first != second:
+        raise ValueError(
+            f"the clock in {zone.key} changes that night and shows this time twice or not at "
+            f"all: write {first} or {second}"
+        )
+    return first

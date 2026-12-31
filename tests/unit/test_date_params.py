@@ -267,3 +267,53 @@ class TestInATerminal:
         by_hand("dates_cli_text", PipelineParameter("note"))
         result = CliRunner().invoke(app, ["test", "dates_cli_text", "--dry-run", "-p", "note="])
         assert result.exit_code == 0, result.output
+
+    def since(self, *args: str, typed: Optional[str] = None, zone: Optional[str] = None) -> Any:
+        given = {} if zone is None else {"timezone": zone}
+        params = TypedDict("Since", {"since": datetime}, total=False)
+        by_hand("dates_since", *params_from_typeddict(params, **given))
+        return CliRunner().invoke(app, ["test", "dates_since", "--dry-run", *args], input=typed)
+
+    @pytest.mark.parametrize(
+        "zone, typed, taken",
+        [
+            (None, "2026-12-27 17:30:00", "2026-12-27T17:30:00+02:00"),
+            (None, "2026-07-01T17:30", "2026-07-01T17:30:00+03:00"),
+            ("America/New_York", "2026-12-27 17:30", "2026-12-27T17:30:00-05:00"),
+            ("UTC", "2026-12-27 17:30", "2026-12-27T17:30:00+00:00"),
+            (None, "2026-12-27T15:30:00Z", "2026-12-27T15:30:00Z"),
+            (None, "2026-10-25 01:30 +02:00", "2026-10-25T01:30:00+02:00"),
+            (None, "2026-12-27 15:30:00Z", "2026-12-27T15:30:00Z"),
+        ],
+    )
+    def test_a_time_without_a_zone_is_on_the_pipelines_clock(
+        self, zone: Optional[str], typed: str, taken: str
+    ) -> None:
+        flag = self.since("-p", f"since={typed}", zone=zone)
+        asked = self.since(typed=f"{typed}\n", zone=zone)
+        for result in (flag, asked):
+            assert result.exit_code == 0, result.output
+            assert f"Params: {{'since': '{taken}'}}" in result.output
+        assert (
+            f"date and time in {zone or 'Asia/Jerusalem'}, as 2026-12-27 17:30:00" in asked.output
+        )
+
+    @pytest.mark.parametrize(
+        "typed, told",
+        [
+            (
+                "2026-10-25 01:30",
+                "write 2026-10-25T01:30:00+03:00 or 2026-10-25T01:30:00+02:00",
+            ),  # twice
+            (
+                "2026-03-27 02:30",
+                "write 2026-03-27T02:30:00+02:00 or 2026-03-27T02:30:00+03:00",
+            ),  # never
+            ("2026-02-30 10:00", "in Asia/Jerusalem, as 2026-12-27 17:30:00, got '2026-02-30"),
+            ("2026-12-27", "in Asia/Jerusalem, as 2026-12-27 17:30:00, got '2026-12-27'"),
+        ],
+    )
+    def test_a_time_that_is_no_one_moment_there_is_refused(self, typed: str, told: str) -> None:
+        result = self.since("--no-input", "-p", f"since={typed}")
+        assert result.exit_code == 2, result.output
+        assert told in result.output
