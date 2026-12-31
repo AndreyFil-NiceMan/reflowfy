@@ -111,6 +111,9 @@ logger = logging.getLogger(__name__)
 class ScheduledRun:
     """One named cron trigger for a pipeline, with its own runtime params.
 
+    The cron is on the clock of the pipeline's ``timezone``, Israel time when it names none:
+    ``0 9 * * *`` is 09:00 there all year. A date in ``params`` is written as text.
+
     Example:
         >>> schedules = [
         ...     ScheduledRun(name="morning", cron="0 9 * * *", params={"mode": "fast"}),
@@ -1004,7 +1007,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     # Optional human-readable description, shown in the Swagger UI
     description: str = ""
 
-    # The zone whose clock the pipeline's ``datetime`` parameters are on, by its name.
+    # The zone whose clock the pipeline's ``datetime`` parameters and its cron schedules are
+    # on, by its name.
     timezone: str = DEFAULT_TIMEZONE
 
     # Optional rate limit in jobs per minute (overridable per-request via define_rate_limit)
@@ -1166,13 +1170,13 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         # A parameter no value can satisfy, or a default its own type refuses, is a
         # declaration error: raised here, the pipeline is reported as failing to
         # construct (`reflowfy validate`, GET /pipelines problems) instead of every run.
+        in_its_zone = bool(self.schedules) or self.counts_in_its_zone()
+        if in_its_zone and zone_named(self.timezone) is None:
+            raise ValueError(
+                f'{self.name}: timezone is a zone\'s name, as "Asia/Jerusalem" or "UTC", '
+                f"got {self.timezone!r}"
+            )
         if self._params_type is not None:
-            wrong_zone = self.counts_in_its_zone() and zone_named(self.timezone) is None
-            if wrong_zone:
-                raise ValueError(
-                    f'{self.name}: timezone is a zone\'s name, as "Asia/Jerusalem" or "UTC", '
-                    f"got {self.timezone!r}"
-                )
             params_from_typeddict(self._params_type, self.timezone)
 
         # Validate schedules (belt-and-suspenders: covers a subclass that sets
@@ -1377,8 +1381,10 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 
     @classmethod
     def counts_in_its_zone(cls) -> bool:
-        """Whether ``timezone`` says anything here: a ``datetime`` parameter is in it. Without
-        one, an attribute of that name is the author's own."""
+        """Whether ``timezone`` says anything here: a schedule or a ``datetime`` parameter is in
+        it. Without one, an attribute of that name is the author's own."""
+        if cls.schedules:
+            return True
         # In UTC every default is right: only the types matter here.
         declared = params_from_typeddict(cls._params_type, "UTC") if cls._params_type else []
         return any(param.as_object and param.format == "datetime" for param in declared)
@@ -1795,7 +1801,12 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             ),
             # Served by GET /pipelines/{name}: /schedules masked these params, this did not.
             "schedules": [
-                {"name": r.name, "cron": r.cron, "params": redact_config(r.params)}
+                {
+                    "name": r.name,
+                    "cron": r.cron,
+                    "timezone": self.timezone,
+                    "params": redact_config(r.params),
+                }
                 for r in self.schedules
             ],
             "is_scheduled": self.is_scheduled,

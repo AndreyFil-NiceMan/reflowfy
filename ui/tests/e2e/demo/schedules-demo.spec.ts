@@ -18,8 +18,8 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('the next to run is first, and the paused one last with its reason', async ({ page }) => {
-  await expect(rows(page).locator('td:nth-child(3)')).toHaveText([/Today 12:05$/, /Today 12:05$/, /Today 12:15$/, /Today 12:45$/, /Tomorrow 02:20$/, /Tomorrow 03:10$/, /^Paused/])
-  await expect(runsAt(page, 'orders_to_kafka')).toContainText('Tomorrow 02:20')
+  await expect(rows(page).locator('td:nth-child(3)')).toHaveText([/Today 12:05$/, /Today 12:05$/, /Today 12:15$/, /Today 12:45$/, /Tomorrow 00:20$/, /Tomorrow 01:10$/, /^Paused/])
+  await expect(runsAt(page, 'orders_to_kafka')).toContainText('Tomorrow 00:20')
   await expect(row(page, 'us_hourly')).toContainText('INC-2291')
 })
 

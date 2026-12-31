@@ -419,6 +419,11 @@ class TestPipelines:
         assert "hunter2" not in str(pull)
         assert pull["config"]["password"] == REDACTED
         assert pull["schedules"] == [
-            {"name": "nightly", "cron": "0 2 * * *", "params": {"api_key": REDACTED, "day": "x"}}
+            {
+                "name": "nightly",
+                "cron": "0 2 * * *",
+                "timezone": "Asia/Jerusalem",
+                "params": {"api_key": REDACTED, "day": "x"},
+            }
         ]
         assert pull["run_path"] == "/pipelines/ui_gateway_pull/run"

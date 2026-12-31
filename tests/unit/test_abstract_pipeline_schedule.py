@@ -177,7 +177,9 @@ def test_schedules_in_to_dict():
     d = p.to_dict()
     assert "schedules" in d
     assert "is_scheduled" in d
-    assert d["schedules"] == [{"name": "default", "cron": "*/5 * * * *", "params": {}}]
+    assert d["schedules"] == [
+        {"name": "default", "cron": "*/5 * * * *", "timezone": "Asia/Jerusalem", "params": {}}
+    ]
     assert d["is_scheduled"] is True
 
 

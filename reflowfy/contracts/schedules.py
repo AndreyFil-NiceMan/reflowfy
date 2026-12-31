@@ -13,6 +13,8 @@ class ScheduleRow(Answer):
     pipeline_name: str
     schedule_name: str
     cron_expression: str
+    # The zone whose clock the cron is on; next_run_at and upcoming_runs are UTC
+    timezone: str = "UTC"
     runtime_params: Optional[Json] = None
     next_run_at: Timestamp
     last_triggered_at: Timestamp = None

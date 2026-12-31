@@ -201,7 +201,7 @@ function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page
         <Fact
           name="Next run"
           value={next ? `in ${countdown(next.next_run_at, now)}` : p.schedules.length > 0 ? 'Paused' : 'On demand'}
-          note={next ? cronText(next.cron) : p.schedules.length > 0 ? 'Resume it in Schedules' : 'No schedule'}
+          note={next ? cronText(next.cron, next.timezone) : p.schedules.length > 0 ? 'Resume it in Schedules' : 'No schedule'}
         />
       </dl>
 
@@ -320,7 +320,7 @@ function Schedules({ p }: { p: Pipeline }) {
                   <span className="primary-cell">{s.schedule_name}</span>
                   {s.paused && <Badge variant="outline" className="ml-2 border-warn/30 bg-warn-soft text-warn">Paused</Badge>}
                   <p>
-                    {cronText(s.cron)} <span className="mono dim">{s.cron}</span>
+                    {cronText(s.cron, s.timezone)} <span className="mono dim">{s.cron}</span>
                     {!s.paused && <span> · next {dayClock(s.next_run_at)}, in {countdown(s.next_run_at, now)}</span>}
                   </p>
                   <span className="sub">{s.paused ? `${s.paused_reason ?? 'No reason given'} · ${ago(s.paused_at, now)}` : s.description}</span>

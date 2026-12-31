@@ -361,6 +361,34 @@ def test_a_schedule_declared_again_counts_from_now(api: httpx.Client) -> None:
     assert after["last_execution_id"] == before["last_execution_id"], after
 
 
+@pytest.mark.serial
+def test_a_schedule_of_an_older_version_moves_to_the_pipelines_clock(api: httpx.Client) -> None:
+    """The row is left as 1.3.5 wrote it: no zone, 09:00 in UTC. Restarts the manager: serial."""
+    pipeline, where = (
+        "e2e_multi_schedule_test",
+        "pipeline_name = :name AND schedule_name = 'morning'",
+    )
+    path = f"/schedules/{pipeline}"
+
+    def morning() -> Dict[str, Any]:
+        rows = api.get(path).json()["schedules"]
+        return next(row for row in rows if row["schedule_name"] == "morning")
+
+    now = morning()["next_run_at"]
+    assert now.endswith("-01-01T07:00:00")
+    older = f"UPDATE pipeline_schedules SET timezone = NULL, next_run_at = :then WHERE {where}"
+    assert _on_database(older, name=pipeline, then=now.replace("T07", "T09")) == 1
+    assert morning()["timezone"] == "UTC"
+    restarted = datetime.now(timezone.utc)
+
+    _restart_manager()
+
+    line = _line_since("schedule_updated", restarted)
+    assert (line["pipeline_name"], line["timezone"]) == (pipeline, "Asia/Jerusalem"), line
+    after = morning()
+    assert (after["timezone"], after["next_run_at"]) == ("Asia/Jerusalem", now), after
+
+
 def test_a_run_that_fails_while_planning_leaves_no_job_pending(api: httpx.Client, run: str) -> None:
     execution_id = _start(api, "e2e_run_broken_plan", run=run)
 

@@ -82,25 +82,25 @@ test('the list is narrowed by pipeline or schedule, and says when nothing matche
   await expect(page.getByText('No schedule matches')).toBeVisible()
 })
 
-test('a cron reads as words, and one with no words as it was written', async ({ page, api, server }) => {
+test('a cron reads as words, and one with no words as it was written, with its zone', async ({ page, api, server }) => {
   const words: [cron: string, text: string][] = [
     ['* * * * *', 'every minute'],
     ['*/1 * * * *', 'every minute'],
     ['*/15 * * * *', 'every 15 min'],
-    ['*/45 * * * *', '*/45 * * * *'],
+    ['*/45 * * * *', '*/45 * * * * UTC'],
     ['5 * * * *', 'hourly at :05'],
-    ['5,35 * * * *', '5,35 * * * *'],
-    ['5 * * * 1', '5 * * * 1'],
+    ['5,35 * * * *', '5,35 * * * * UTC'],
+    ['5 * * * 1', '5 * * * 1 UTC'],
     ['0 2 * * *', 'daily at 02:00 UTC'],
     ['30 6 * * 1-5', 'weekdays at 06:30 UTC'],
     ['0 9 * * 0', 'Sundays at 09:00 UTC'],
     ['0 9 * * 7', 'Sundays at 09:00 UTC'],
     ['0 9 * * 3', 'Wednesdays at 09:00 UTC'],
     ['0 4 15 * *', 'monthly on day 15 at 04:00 UTC'],
-    ['0 4 15 * 1', '0 4 15 * 1'],
-    ['0 4 1 1 *', '0 4 1 1 *'],
-    ['0 */6 * * *', '0 */6 * * *'],
-    ['@daily', '@daily'],
+    ['0 4 15 * 1', '0 4 15 * 1 UTC'],
+    ['0 4 1 1 *', '0 4 1 1 * UTC'],
+    ['0 */6 * * *', '0 */6 * * * UTC'],
+    ['@daily', '@daily UTC'],
   ]
   api.db.schedules = words.map(([cron_expression], i) => schedule({ schedule_name: `s${String(i).padStart(2, '0')}`, cron_expression, next_run_at: at(i + 1) }))
   await open(page, '/schedules', server)
@@ -551,6 +551,22 @@ test.describe('the panel of a schedule', () => {
   })
 })
 
+test("a schedule is on its pipeline's clock: the zone in the list and the panel, the times in the reader's", async ({ page, api, server }) => {
+  await noon(page, api)
+  // 06:00 in Israel is 04:00 in UTC in winter.
+  api.db.schedules = [schedule({ schedule_name: 'nightly', cron_expression: '0 6 * * *', timezone: 'Asia/Jerusalem', next_run_at: at(16), upcoming_runs: [at(16)] })]
+  api.db.executions = []
+  api.db.history = history()
+  await open(page, '/schedules', server)
+  await rows(page).getByText('daily at 06:00 Asia/Jerusalem').click()
+  await expect(panel(page, 'nightly').locator('dl')).toContainText('Cron0 6 * * * Asia/Jerusalem')
+  await expect(panel(page, 'nightly').locator('dl')).toContainText('Next runsTomorrow 04:00')
+  await open(page, `/?from=${NOON}&to=${NOON + 60 * HOUR}`, server)
+  const bars = page.getByRole('region', { name: 'Timeline' }).getByRole('button', { name: /: scheduled at/ })
+  await expect(bars.first()).toBeVisible()
+  expect((await bars.evaluateAll((all) => all.map((b) => b.getAttribute('aria-label')))).map((l) => l!.replace(/^.*?: /, '').slice(0, 27))).toEqual(['scheduled at Tomorrow 04:00', 'scheduled at 19 Dec 04:00'])
+})
+
 // The answers are croniter's, the library the manager's scheduler uses (tests/unit/cron.test.ts).
 test('the timeline shows when each kind of cron fires in the days ahead', async ({ page, api, server }) => {
   await noon(page, api)
@@ -585,10 +601,14 @@ test('the timeline shows when each kind of cron fires in the days ahead', async 
   api.db.executions = []
   // With history the timeline reaches five days ahead.
   api.db.history = history()
-  const next = { daily: at(24), minute_list: at(21) } as Record<string, string>
+  // Hours from now, as the manager works them out. The others have a cron only it can read.
+  const next: Record<string, number> = {
+    daily: 24, alias: 60, minute_list: 21 + 5 / 60, steps_from: 49 + 50 / 60, weekdays: 21, round_the_week: 45, round_in_steps: 21,
+    whole_field: 21, sunday_7: 69, day_or_weekday: 12, any_day_sign: 12, days_in_steps: 12, every_day_named: 12,
+  }
   api.db.pipelines = names.map((name) => listedPipeline({ name }))
   api.db.schedules = [
-    ...names.map((name) => schedule({ pipeline_name: name, schedule_name: 's', cron_expression: crons[name][0], next_run_at: next[name] ?? at(0.1), upcoming_runs: [14, 38, 62, 200].map(at) })),
+    ...names.map((name) => schedule({ pipeline_name: name, schedule_name: 's', cron_expression: crons[name][0], next_run_at: at(next[name] ?? 0.1), upcoming_runs: [14, 38, 62, 200].map(at) })),
     schedule({ pipeline_name: 'only_next', cron_expression: '0 0 l * *', next_run_at: at(30), upcoming_runs: [] }),
     schedule({ pipeline_name: 'never_in_view', cron_expression: '0 9 * jan *', next_run_at: at(500) }),
     schedule({ pipeline_name: 'is_paused', paused: true }),

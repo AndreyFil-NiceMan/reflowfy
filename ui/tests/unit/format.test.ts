@@ -122,18 +122,18 @@ describe('rate', () => {
 
 describe('cronText', () => {
   it('reads the common shapes and returns the rest as written', () => {
-    expect(cronText('*/15 * * * *')).toBe('every 15 min')
-    expect(cronText('5 * * * *')).toBe('hourly at :05')
-    expect(cronText('* * * * *')).toBe('every minute')
-    expect(cronText('30 2 * * *')).toBe('daily at 02:30 UTC')
-    expect(cronText('30 2 * * 1-5')).toBe('weekdays at 02:30 UTC')
-    expect(cronText('0 6 * * 1')).toBe('Mondays at 06:00 UTC')
-    expect(cronText('0 6 * * 7')).toBe('Sundays at 06:00 UTC')
-    expect(cronText('0 0 1 * *')).toBe('monthly on day 1 at 00:00 UTC')
-    expect(cronText('*/30 * * * *')).toBe('every 30 min')
+    expect(cronText('*/15 * * * *', 'UTC')).toBe('every 15 min')
+    expect(cronText('5 * * * *', 'UTC')).toBe('hourly at :05')
+    expect(cronText('* * * * *', 'UTC')).toBe('every minute')
+    expect(cronText('30 2 * * *', 'Asia/Jerusalem')).toBe('daily at 02:30 Asia/Jerusalem')
+    expect(cronText('30 2 * * 1-5', 'UTC')).toBe('weekdays at 02:30 UTC')
+    expect(cronText('0 6 * * 1', 'UTC')).toBe('Mondays at 06:00 UTC')
+    expect(cronText('0 6 * * 7', 'UTC')).toBe('Sundays at 06:00 UTC')
+    expect(cronText('0 0 1 * *', 'UTC')).toBe('monthly on day 1 at 00:00 UTC')
+    expect(cronText('*/30 * * * *', 'UTC')).toBe('every 30 min')
     // The minutes start again each hour, so these steps are uneven.
-    for (const other of ['*/45 * * * *', '*/7 * * * *', '*/60 * * * *', '*/0 * * * *']) expect(cronText(other)).toBe(other)
-    for (const other of ['0 1-5 * * 1', '0 6 1 1 *', '0 6 1 * 1', '*/5 * * * 1', '0,30 * * * *', '0 6 * * MON', '*/15 8 * * *', 'x']) expect(cronText(other)).toBe(other)
+    for (const other of ['*/45 * * * *', '*/7 * * * *', '*/60 * * * *', '*/0 * * * *']) expect(cronText(other, 'UTC')).toBe(`${other} UTC`)
+    for (const other of ['0 1-5 * * 1', '0 6 1 1 *', '0 6 1 * 1', '*/5 * * * 1', '0,30 * * * *', '0 6 * * MON', '*/15 8 * * *', 'x']) expect(cronText(other, 'UTC')).toBe(`${other} UTC`)
   })
 })
 

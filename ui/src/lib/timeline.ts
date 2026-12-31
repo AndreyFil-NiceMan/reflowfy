@@ -394,10 +394,13 @@ export function stripOf(runs: Execution[], [from, to]: Window, width: number, no
 export function firesIn(s: Schedule, [from, to]: Window, now: number): number[] {
   const next = Date.parse(s.next_run_at)
   if (s.paused || !s.enabled || Number.isNaN(next)) return []
-  const times = cronTimes(s.cron, Math.max(from, now, next), to)
-  if (times) return times
+  const inView = (t: number) => t >= Math.max(from, now) && t <= to
+  const times = cronTimes(s.cron, s.timezone, Math.max(from, now, next), to)
+  // The next run can be off the cron: a schedule that moved to another time zone keeps its old
+  // time once, when that comes first.
+  if (times) return inView(next) && times[0] !== next ? [next, ...times] : times
   const named = s.upcoming_runs?.length ? s.upcoming_runs.map((t) => Date.parse(t)) : [next]
-  return named.filter((t) => t >= Math.max(from, now) && t <= to)
+  return named.filter(inView)
 }
 
 /** Fire times put together as short runs are. */

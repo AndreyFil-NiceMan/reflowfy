@@ -16,6 +16,7 @@ from reflowfy import (
     Param,
     PipelineParameter,
     RuntimeParams,
+    ScheduledRun,
     console_destination,
     job,
     mock_source,
@@ -420,6 +421,19 @@ class TestADeclaration:
             'ValueError: since_zone: timezone is a zone\'s name, as "Asia/Jerusalem" or "UTC", '
             "got 'Israel Time'"
         )
+
+    def test_a_wrong_zone_of_a_pipeline_with_a_schedule_does_not_register(self) -> None:
+        daily = [ScheduledRun(name="daily", cron="0 6 * * *")]
+        wrong = {"_params_type": None, "schedules": daily, "timezone": "Jerusalem"}
+        type("Wrong", (Hooks,), {"name": "scheduled_zone", **wrong})
+        assert "timezone is a zone's name" in pipeline_registry.failures()["scheduled_zone"]
+
+    def test_a_schedule_says_its_zone(self) -> None:
+        daily = [ScheduledRun(name="daily", cron="0 6 * * *")]
+        for zone, named in ({}, "Asia/Jerusalem"), ({"timezone": "UTC"}, "UTC"):
+            made = pipeline("scheduled_" + named[:4], schedules=daily, **zone)
+            (shown,) = cast(List[Dict[str, Any]], made.to_dict()["schedules"])
+            assert (shown["cron"], shown["timezone"]) == ("0 6 * * *", named)
 
     def test_a_timezone_of_the_authors_own_is_not_looked_at(
         self, monkeypatch: pytest.MonkeyPatch

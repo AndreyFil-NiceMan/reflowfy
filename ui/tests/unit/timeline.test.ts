@@ -395,8 +395,15 @@ describe('firesIn', () => {
     expect(firesIn(schedule({ cron: '*/5 * * * *' }), day, NOW)).toHaveLength(12 * 24)
     expect(firesIn(schedule({ cron: '* * * * *' }), [NOW, NOW + 10 * MIN], NOW)).toHaveLength(6)
     expect(firesIn(schedule({ cron: '5 * * * *' }), day, NOW)).toHaveLength(24)
-    expect(firesIn(schedule({ cron: '5 12 * * *' }), [NOW, NOW + 3 * DAY], NOW)).toHaveLength(3)
+    expect(firesIn(schedule({ cron: '5 12 * * *', timezone: 'UTC' }), [NOW, NOW + 3 * DAY], NOW)).toHaveLength(3)
     expect(firesIn(schedule({ cron: '5 * * * *' }), [NOW + 2 * HOUR, NOW + 4 * HOUR], NOW)[0]).toBe(NOW + 2 * HOUR + 5 * MIN)
+  })
+
+  it('shows the next run of a schedule that moved to another time zone, still at its old time', () => {
+    // 06:00 in UTC until the upgrade, in Israel (04:00 UTC) from then on.
+    const moved = schedule({ cron: '0 6 * * *', timezone: 'Asia/Jerusalem', next_run_at: '2026-12-18T06:00:00Z' })
+    expect(firesIn(moved, [NOW, NOW + 2 * DAY], NOW).map((t) => new Date(t).toISOString())).toEqual(['2026-12-18T06:00:00.000Z', '2026-12-19T04:00:00.000Z'])
+    expect(firesIn(moved, [NOW + DAY, NOW + 2 * DAY], NOW)).toHaveLength(1)
   })
 
   it('goes on past the twenty times the manager names', () => {

@@ -77,6 +77,7 @@ describe('toSchedule', () => {
       pipeline_name: 'orders_sync',
       schedule_name: 'nightly',
       cron: '0 2 * * *',
+      timezone: 'UTC', // an older manager names none
       enabled: true,
       paused: true,
       paused_reason: 'maintenance',

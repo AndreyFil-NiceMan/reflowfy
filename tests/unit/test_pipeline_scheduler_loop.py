@@ -187,7 +187,9 @@ def test_a_schedule_declared_again_does_not_fire_for_the_time_it_was_gone(
 ):
     """Its next_run_at was from before it was removed: the first poll ran it at once."""
     declared = SimpleNamespace(
-        name="p", schedules=[SimpleNamespace(name="default", cron="*/5 * * * *", params={})]
+        name="p",
+        timezone="UTC",
+        schedules=[SimpleNamespace(name="default", cron="*/5 * * * *", params={})],
     )
     monkeypatch.setattr(pipeline_registry, "list_all", lambda: [declared])
     db = sessions()

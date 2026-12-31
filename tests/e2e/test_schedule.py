@@ -14,6 +14,7 @@ import datetime as dt
 import os
 import time
 import uuid
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -21,6 +22,7 @@ from sqlalchemy import create_engine, text
 from tests.e2e.polling import POLL_INTERVAL
 
 TIMEOUT = 30.0
+ISRAEL = ZoneInfo("Asia/Jerusalem")
 SCHEDULED_PIPELINE = "e2e_scheduled_test"
 SLOW_SCHEDULED_PIPELINE = "e2e_scheduled_slow_test"
 NO_DUPLICATES_SCHEDULED_PIPELINE = "e2e_scheduled_no_duplicates_test"
@@ -186,6 +188,31 @@ class TestScheduleListEndpoint:
         entry = _get_schedule(reflow_client, SLOW_SCHEDULED_PIPELINE)
         assert entry is not None
         assert entry["cron_expression"] == "0 * * * *"
+
+    def test_a_cron_is_on_the_pipelines_clock(self, reflow_client):
+        """09:00 in Israel, where a pipeline that names no zone is: 07:00 in UTC in winter."""
+        entry = _get_named_schedule(reflow_client, MULTI_SCHEDULE_PIPELINE, "morning")
+        assert entry is not None
+        assert (entry["cron_expression"], entry["timezone"]) == ("0 9 1 1 *", "Asia/Jerusalem")
+        upcoming = reflow_client.get("/schedules", params={"upcoming": 2}).json()["schedules"]
+        (runs,) = [
+            row["upcoming_runs"]
+            for row in upcoming
+            if (row["pipeline_name"], row["schedule_name"]) == (MULTI_SCHEDULE_PIPELINE, "morning")
+        ]
+        assert runs[1].endswith("-01-01T07:00:00")
+
+    def test_a_named_hour_that_comes_twice_runs_once(self, reflow_client):
+        """01:30 in Israel is 22:30 in UTC the day before, and 23:30 after the clock went back."""
+        rows = reflow_client.get("/schedules", params={"upcoming": 15}).json()["schedules"]
+        (runs,) = [
+            [dt.datetime.fromisoformat(run) for run in row["upcoming_runs"]]
+            for row in rows
+            if row["pipeline_name"] == "e2e_october_schedule_test"
+        ]
+        israel = [run.replace(tzinfo=dt.timezone.utc).astimezone(ISRAEL) for run in runs]
+        assert {f"{run:%H:%M}" for run in israel} == {"01:30"}
+        assert len({run.date() for run in israel}) == 15 and len({run.hour for run in runs}) == 2
 
     def test_next_run_at_is_iso_datetime_string(self, reflow_client):
         entry = _get_schedule(reflow_client, SCHEDULED_PIPELINE)

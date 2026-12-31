@@ -664,7 +664,8 @@ record.
 TypedDict (`on_invalid_record = "skip"` drops bad ones instead of failing the job), and
 `validate_steps = True` checks each step's output against its return annotation.
 
-**Schedules.** `schedules = [ScheduledRun(name="nightly", cron="0 2 * * *", params={...})]`.
+**Schedules.** `schedules = [ScheduledRun(name="nightly", cron="0 2 * * *", params={...})]`,
+on the clock of the pipeline's `timezone` (Israel time unless it names another).
 Pause the cron runs from the API without a redeploy, and resume them later:
 
 ```bash

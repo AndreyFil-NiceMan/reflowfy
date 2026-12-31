@@ -70,6 +70,22 @@ export function zoneText(d: Date): string {
   return min === 0 ? 'UTC' : `UTC${min < 0 ? '-' : '+'}${h}${m ? `:${two(m)}` : ''}`
 }
 
+/** How far a zone's clock is ahead of UTC at a moment, both in ms. Null for a zone that this
+ * browser does not know. */
+export function offsetIn(zone: string): ((at: number) => number) | null {
+  let clock: Intl.DateTimeFormat
+  try {
+    clock = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' })
+  } catch {
+    return null
+  }
+  return (at) => {
+    const name = clock.formatToParts(at).find((p) => p.type === 'timeZoneName')!.value
+    const [, sign, h, m] = /^GMT([+-])(\d\d):(\d\d)/.exec(name) ?? ['', '+', 0, 0]
+    return (sign === '-' ? -1 : 1) * (Number(h) * 60 + Number(m)) * 60_000
+  }
+}
+
 /** What a pipeline's hooks get for a sent moment: on its own clock, written as its text_format says
  * (reflowfy/core/moments.py writes it so). Null for one it refuses, and for a zone that this browser
  * does not know. */

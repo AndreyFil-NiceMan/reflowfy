@@ -598,6 +598,8 @@ class PipelineSchedule(Base):
     pipeline_name: Mapped[str] = mapped_column(String(255), primary_key=True)
     schedule_name: Mapped[str] = mapped_column(String(255), primary_key=True)
     cron_expression: Mapped[str] = mapped_column(String(255), nullable=False)
+    # The clock the cron is read on; NULL is UTC, as every row of 1.3.5 or older was
+    timezone: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     runtime_params: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     next_run_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     last_triggered_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -624,6 +626,7 @@ class PipelineSchedule(Base):
             "pipeline_name": self.pipeline_name,
             "schedule_name": self.schedule_name,
             "cron_expression": self.cron_expression,
+            "timezone": self.timezone or "UTC",
             "runtime_params": self.runtime_params,
             "next_run_at": self.next_run_at.isoformat() if self.next_run_at else None,
             "last_triggered_at": (

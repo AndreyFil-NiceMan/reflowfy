@@ -53,10 +53,11 @@ class JobRetryInfo(Answer):
 
 
 class DeclaredSchedule(Answer):
-    """A schedule the pipeline declares in code."""
+    """A schedule the pipeline declares in code, its cron on the clock of ``timezone``."""
 
     name: str
     cron: str
+    timezone: str = "UTC"
     params: Json
 
 

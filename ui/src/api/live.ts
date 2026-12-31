@@ -144,6 +144,8 @@ export function toSchedule(r: A.ScheduleRow, executions: Execution[]): Schedule 
     pipeline_name: r.pipeline_name,
     schedule_name: r.schedule_name,
     cron: r.cron_expression,
+    // A manager before the field read every cron in UTC.
+    timezone: r.timezone ?? 'UTC',
     description: '',
     enabled: r.enabled,
     paused: r.paused,
