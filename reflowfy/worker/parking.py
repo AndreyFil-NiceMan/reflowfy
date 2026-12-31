@@ -268,11 +268,11 @@ class JobParking(JobStore):
         params_saved = False
         try:
             plan.runtime_params = without_objects(pipeline, plan.runtime_params)
-            json.dumps(plan.runtime_params)
+            await asyncio.to_thread(json.dumps, plan.runtime_params)
             params_saved = True
             value = await asyncio.to_thread(lambda: plan.encode(chunked=chunked))
         except (TypeError, ValueError) as exc:
-            # Records that chunks cannot hold are an error; a date a step put in the params is
+            # Records that chunks cannot hold are an error; a value a step put in the params is
             # ordinary, and the job can be sent whole.
             if chunked and params_saved:
                 raise
