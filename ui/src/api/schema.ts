@@ -143,10 +143,11 @@ export interface DayCount {
   [key: string]: unknown
 }
 
-/** A schedule the pipeline declares in code. */
+/** A schedule the pipeline declares in code, its cron on the clock of `timezone`. */
 export interface DeclaredSchedule {
   name: string
   cron: string
+  timezone?: string
   params: Record<string, unknown>
   [key: string]: unknown
 }
@@ -1003,6 +1004,7 @@ export interface ScheduleRow {
   pipeline_name: string
   schedule_name: string
   cron_expression: string
+  timezone?: string
   runtime_params?: Record<string, unknown> | null
   next_run_at: string | null
   last_triggered_at?: string | null

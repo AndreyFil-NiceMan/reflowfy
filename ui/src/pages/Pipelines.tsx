@@ -65,7 +65,7 @@ function NextRun({ p }: { p: Pipeline }) {
         <span>
           in <TimeText of={next.next_run_at} as={countdown} />
           <span className="sub">
-            {cronText(next.cron)}
+            {cronText(next.cron, next.timezone)}
             {paused > 0 && <span className="text-warn"> · {paused} of {p.schedules.length} paused</span>}
           </span>
         </span>

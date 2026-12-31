@@ -20,6 +20,7 @@ A pipeline subclasses `AbstractPipeline[MyParams]` and sets a `name`. Registrati
 | `record_type` | none | A `TypedRecord[...]` checked right after fetch. |
 | `on_invalid_record` | `"fail"` | `"skip"` drops invalid records instead of failing the job. |
 | `validate_steps` | `False` | Check each step's output against its return annotation. |
+| `timezone` | `"Asia/Jerusalem"` | The clock of the cron schedules and of `datetime` parameters, by its name ([schedules-and-dlq.md](schedules-and-dlq.md)). |
 | `schedules` | empty | List of `ScheduledRun(name, cron, params)`, 5-field cron, validated at class definition. |
 
 ## Hooks you can implement

@@ -8,8 +8,9 @@ import logging
 import os
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable, List, Optional, Set, Tuple
+from zoneinfo import ZoneInfo
 
 from croniter import croniter
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError, StatementError
@@ -32,10 +33,26 @@ logger = logging.getLogger(__name__)
 PIPELINE_SCHEDULER_POLL_INTERVAL = int(os.getenv("PIPELINE_SCHEDULER_POLL_INTERVAL_SECONDS", "30"))
 
 
-def next_run_after(cron_expression: str, after: datetime) -> datetime:
-    """The cron expression's next fire time after ``after``."""
-    cron = croniter(cron_expression, after)
-    return cron.get_next(datetime)
+def _runs_every_hour(cron_expression: str) -> bool:
+    """Whether the cron's hour begins with ``*``, as ``@hourly``'s does."""
+    fields = cron_expression.split()
+    return fields[1].startswith("*") if len(fields) > 1 else fields[0].lower() == "@hourly"
+
+
+def next_run_after(cron_expression: str, zone: Optional[str], after: datetime) -> datetime:
+    """The cron expression's next fire time after ``after``, on that zone's clock (None: UTC).
+    Both times are UTC without a zone, as the database holds them.
+
+    The night the clock goes back, an hour comes twice: a schedule that names its hours
+    (``30 1 * * *``) starts at the first alone, one whose hour begins with ``*`` in both. A time
+    the clock skips is started at once after it.
+    """
+    there = after.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(zone or "UTC"))
+    cron = croniter(cron_expression, there)
+    found = cron.get_next(datetime)
+    while found.fold and not _runs_every_hour(cron_expression):
+        found = cron.get_next(datetime)
+    return found.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 class PipelineScheduler(PeriodicTask):
@@ -207,14 +224,9 @@ class PipelineScheduler(PeriodicTask):
 
         finally:
             schedule.last_triggered_at = now
-            schedule.next_run_at = self._compute_next_run(schedule.cron_expression, now)
+            schedule.next_run_at = next_run_after(schedule.cron_expression, schedule.timezone, now)
             db.flush()
         return run
-
-    @staticmethod
-    def _compute_next_run(cron_expression: str, after: datetime) -> datetime:
-        """Return the next scheduled datetime after `after` for the given cron expression."""
-        return next_run_after(cron_expression, after)
 
     def sync_schedules_from_registry(self, db: Session) -> None:
         """
@@ -225,6 +237,8 @@ class PipelineScheduler(PeriodicTask):
         pipelines:
         - New (pipeline, schedule name) → INSERT with next_run_at from now
         - Changed cron expression → UPDATE expression, recalculate next_run_at
+        - Changed time zone (cron unchanged) → UPDATE it, next_run_at is the earlier of the
+          stored one and the one on the new clock, so that no day is left without its run
         - Changed params (cron unchanged) → UPDATE params, leave next_run_at
         - Unchanged → leave next_run_at as-is (preserves timer)
         - (pipeline, schedule name) no longer declared → soft-disable
@@ -245,7 +259,7 @@ class PipelineScheduler(PeriodicTask):
             for run in getattr(pipeline, "schedules", []):
                 try:
                     with db.begin_nested():
-                        self._sync_schedule(db, pipeline.name, run, now)
+                        self._sync_schedule(db, pipeline.name, run, pipeline.timezone, now)
                 except StatementError as exc:
                     if isinstance(exc, DBAPIError) and not isinstance(exc, PERMANENT_DB_ERRORS):
                         raise  # the database is away: all of it is tried again
@@ -287,9 +301,10 @@ class PipelineScheduler(PeriodicTask):
                 )
 
     def _sync_schedule(
-        self, db: Session, pipeline_name: str, run: ScheduledRun, now: datetime
+        self, db: Session, pipeline_name: str, run: ScheduledRun, zone: str, now: datetime
     ) -> None:
         """Insert or update the row of one declared schedule."""
+        next_run_at = next_run_after(run.cron, zone, now)
         existing = (
             db.query(PipelineSchedule)
             .filter(
@@ -309,7 +324,8 @@ class PipelineScheduler(PeriodicTask):
                     "schedule_name": run.name,
                     "cron_expression": run.cron,
                     "runtime_params": run.params,
-                    "next_run_at": self._compute_next_run(run.cron, now),
+                    "timezone": zone,
+                    "next_run_at": next_run_at,
                     "enabled": ScheduleEnabled.TRUE,
                 },
                 "pipeline_name",
@@ -318,15 +334,17 @@ class PipelineScheduler(PeriodicTask):
             if not added:
                 return  # the other one's, declared by the same code
             logger.info(
-                "Registered schedule '%s' for '%s' (%s)",
+                "Registered schedule '%s' for '%s' (%s, %s)",
                 run.name,
                 pipeline_name,
                 run.cron,
+                zone,
                 extra={
                     "event": "schedule_registered",
                     "schedule_name": run.name,
                     "pipeline_name": pipeline_name,
                     "cron": run.cron,
+                    "timezone": zone,
                 },
             )
 
@@ -335,7 +353,7 @@ class PipelineScheduler(PeriodicTask):
                 # Declared again: count from now. A cron time that passed while it
                 # was not declared would fire at once.
                 existing.enabled = ScheduleEnabled.TRUE
-                existing.next_run_at = self._compute_next_run(run.cron, now)
+                existing.next_run_at = next_run_at
                 logger.info(
                     "Schedule '%s' for '%s' is declared again",
                     run.name,
@@ -347,19 +365,25 @@ class PipelineScheduler(PeriodicTask):
                     },
                 )
 
-            if existing.cron_expression != run.cron:
-                existing.cron_expression = run.cron
-                existing.next_run_at = self._compute_next_run(run.cron, now)
+            new_cron = existing.cron_expression != run.cron
+            if new_cron or (existing.timezone or "UTC") != zone:
+                # The same cron on another clock: a run already due today is still made.
+                existing.next_run_at = (
+                    next_run_at if new_cron else min(existing.next_run_at, next_run_at)
+                )
+                existing.cron_expression, existing.timezone = run.cron, zone
                 logger.info(
-                    "Updated schedule '%s' for '%s' (%s)",
+                    "Updated schedule '%s' for '%s' (%s, %s)",
                     run.name,
                     pipeline_name,
                     run.cron,
+                    zone,
                     extra={
                         "event": "schedule_updated",
                         "schedule_name": run.name,
                         "pipeline_name": pipeline_name,
                         "cron": run.cron,
+                        "timezone": zone,
                     },
                 )
             # Else: leave next_run_at unchanged (mid-interval restart case)

@@ -50,7 +50,7 @@ dependencies = [
     # define_parameters() depends on it.
     "typing-extensions>=4.13",
     "asyncpg>=0.29.0,<0.32",  # 0.32.0 failed to install on cp311 for a user (wheel tag mismatch)
-    "croniter>=1.4.0",
+    "croniter>=6.2.0",  # older ones run a job hours off on the nights the clock changes
     # Zone names for Param(timezone=), where the system has none (Windows, a bare image).
     "tzdata>=2024.1",
     # CLI dependencies

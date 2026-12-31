@@ -100,6 +100,7 @@ class _FakeSchedule:
         self.pipeline_name = "p"
         self.schedule_name = "default"
         self.cron_expression = "*/5 * * * *"
+        self.timezone = "UTC"
         self.runtime_params = {}
         self.last_execution_id = None
         self.last_triggered_at = None

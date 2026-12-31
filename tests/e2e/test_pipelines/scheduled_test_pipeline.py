@@ -167,6 +167,13 @@ class E2EMultiSchedulePipeline(AbstractPipeline[MultiScheduleParams]):
         return []
 
 
+class E2EOctoberSchedulePipeline(E2EMultiSchedulePipeline):
+    """Runs in the last week of October alone, at a time the clock shows twice on one night of it."""
+
+    name = "e2e_october_schedule_test"
+    schedules = [ScheduledRun(name="nightly", cron="30 1 25-31 10 *", params={"speed": "fast"})]
+
+
 class E2EMultiScheduleFrequentPipeline(AbstractPipeline[MultiScheduleParams]):
     """E2E pipeline with two named schedules on the same every-minute cron.
 

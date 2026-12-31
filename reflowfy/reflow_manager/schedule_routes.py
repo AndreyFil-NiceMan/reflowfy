@@ -81,7 +81,7 @@ def _upcoming(row: PipelineSchedule, count: int) -> List[str]:
         return []
     times = [row.next_run_at]
     for _ in range(min(count, UPCOMING_MAX) - 1):
-        times.append(next_run_after(row.cron_expression, times[-1]))
+        times.append(next_run_after(row.cron_expression, row.timezone, times[-1]))
     return [t.isoformat() for t in times]
 
 
@@ -122,6 +122,7 @@ def get_schedule_stats(pipeline_name: str, db: Session = Depends(get_db)) -> Dic
     shown = (
         "schedule_name",
         "cron_expression",
+        "timezone",
         "next_run_at",
         "enabled",
         "paused",
@@ -201,7 +202,7 @@ def _resume(db: Session, pipeline_name: str, schedule_name: Optional[str]) -> Di
     for row in changed:
         row.paused, row.paused_at, row.paused_reason = False, None, None
         # From now, not the old next_run_at: one paused past its time would fire at once.
-        row.next_run_at = next_run_after(row.cron_expression, now)
+        row.next_run_at = next_run_after(row.cron_expression, row.timezone, now)
     db.commit()
     for row in changed:
         logger.info(

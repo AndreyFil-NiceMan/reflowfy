@@ -3705,7 +3705,7 @@ requires-dist = [
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.0.0" },
     { name = "clickhouse-connect", marker = "extra == 'clickhouse'", specifier = ">=0.8" },
     { name = "clickhouse-connect", marker = "extra == 'dev'", specifier = ">=0.8" },
-    { name = "croniter", specifier = ">=1.4.0" },
+    { name = "croniter", specifier = ">=6.2.0" },
     { name = "elasticsearch", specifier = ">=8.10.0,<9.0.0" },
     { name = "fastapi", specifier = ">=0.105.0" },
     { name = "httpx", specifier = ">=0.24.0" },

@@ -44,6 +44,8 @@ export interface Schedule {
   pipeline_name: string
   schedule_name: string
   cron: string
+  /** The zone whose clock the cron is on. */
+  timezone: string
   description: string
   enabled: boolean
   paused: boolean

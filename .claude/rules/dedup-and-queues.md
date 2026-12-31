@@ -104,7 +104,10 @@ with its own params (`/dlq/pipelines/{name}/dispatch` returns all of them as `ex
 `dlq_routes.py` handles inspection. The console reads both lists with `compact=true` on every poll
 (records as their count) and the whole run from `/dlq/jobs/{id}` or `/archive/jobs/{id}` when it is
 queued again. `pipeline_scheduler.py` runs cron-scheduled pipelines (5-field
-cron, validated at class-definition time in the metaclass).
+cron, validated at class-definition time in the metaclass). Every next time comes from
+`next_run_after(cron, zone, after)`, UTC without a zone in and out, on the clock of the pipeline's
+`timezone`, which the sync keeps on the row (`pipeline_schedules.timezone`; NULL is UTC, a row of
+1.3.5 or older). Croniter before 6.2.0 gives wrong times on the nights the clock changes.
 
 **Pausing schedules.** `POST /schedules/{pipeline}/pause` (every schedule of it) or
 `/schedules/{pipeline}/{schedule}/pause`, optional body `{"reason": …}`, and the matching

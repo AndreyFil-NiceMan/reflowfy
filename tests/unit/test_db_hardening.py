@@ -245,7 +245,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
         ],
         "dlq_jobs": ["id", "rate_limit", "record_rate_limit", "reason"],
         "dlq_jobs_archive": ["id", "rate_limit", "record_rate_limit", "reason"],
-        "pipeline_schedules": ["pipeline_name", "paused", "paused_at", "paused_reason"],
+        "pipeline_schedules": ["pipeline_name", "paused", "paused_at", "paused_reason", "timezone"],
         "pipeline_starts": ["execution_id", "records_count", "updated_at", "traceparent"],
         "analytics_sync_state": ["stream", "last_error_type", "last_error_stream", "last_error_at"],
     }
@@ -311,6 +311,17 @@ def test_a_missing_schedule_paused_column_is_added(monkeypatch):
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL "
         "DEFAULT FALSE"
     ]
+
+
+def test_a_missing_schedule_timezone_column_is_added(monkeypatch):
+    """Empty on the rows there are: their cron was read in UTC."""
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine, missing="timezone")
+
+    database._apply_column_migrations()
+
+    adds = [s for s in engine.statements if "ADD COLUMN" in s]
+    assert adds == ["ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS timezone VARCHAR(255)"]
 
 
 def test_a_missing_execution_no_data_column_is_added(monkeypatch):

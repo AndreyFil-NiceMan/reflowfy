@@ -113,29 +113,30 @@ export function rate(value: number | null): string {
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
-/** The common cron shapes in words; any other as written. The scheduler reads cron in UTC. */
-export function cronText(cron: string): string {
+/** The common cron shapes in words; any other as written, with its time zone. */
+export function cronText(cron: string, zone: string): string {
   const [m, h, day, month, weekday, ...rest] = cron.trim().split(/\s+/)
+  const written = `${cron} ${zone}`
   const number = (x: string) => /^\d+$/.test(x)
-  if (weekday === undefined || rest.length || month !== '*') return cron
+  if (weekday === undefined || rest.length || month !== '*') return written
   const everyDay = day === '*' && weekday === '*'
   if (h === '*') {
-    if (!everyDay) return cron
+    if (!everyDay) return written
     if (m === '*' || m === '*/1') return 'every minute'
     if (/^\*\/\d+$/.test(m)) {
       // The minutes start again each hour: */45 is at :00 and :45, not every 45.
       const step = Number(m.slice(2))
-      return step < 60 && 60 % step === 0 ? `every ${step} min` : cron
+      return step < 60 && 60 % step === 0 ? `every ${step} min` : written
     }
-    return number(m) ? `hourly at :${m.padStart(2, '0')}` : cron
+    return number(m) ? `hourly at :${m.padStart(2, '0')}` : written
   }
-  if (!number(m) || !number(h)) return cron
-  const at = `at ${h.padStart(2, '0')}:${m.padStart(2, '0')} UTC`
+  if (!number(m) || !number(h)) return written
+  const at = `at ${h.padStart(2, '0')}:${m.padStart(2, '0')} ${zone}`
   if (everyDay) return `daily ${at}`
   if (day === '*' && weekday === '1-5') return `weekdays ${at}`
   if (day === '*' && number(weekday) && Number(weekday) <= 7) return `${DAYS[Number(weekday) % 7]}s ${at}`
   if (weekday === '*' && number(day)) return `monthly on day ${day} ${at}`
-  return cron
+  return written
 }
 
 export const TRIGGER_LABEL: Record<Trigger, string> = {

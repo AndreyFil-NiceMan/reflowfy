@@ -301,14 +301,18 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
 
 const r = rng(20261216)
 
+/** The demo's pipelines name no time zone: Israel's, as the framework gives them. */
+export const ZONE = 'Asia/Jerusalem'
+
 /** The next five times a cron fires; every one here does so at least once a day. */
-export const upcoming = (cron: string, from: number): string[] => (cronTimes(cron, from + 1, from + 5 * DAY) ?? []).slice(0, 5).map(iso)
+export const upcoming = (cron: string, from: number): string[] => (cronTimes(cron, ZONE, from + 1, from + 5 * DAY) ?? []).slice(0, 5).map(iso)
 
 export const SCHEDULES: Schedule[] = PIPELINE_SEEDS.flatMap((p) =>
   p.scheduleSeeds.map((s) => ({
     pipeline_name: p.name,
     schedule_name: s.name,
     cron: s.cron,
+    timezone: ZONE,
     description: s.description,
     enabled: true,
     paused: Boolean(s.paused),

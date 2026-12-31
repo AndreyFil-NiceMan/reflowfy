@@ -1,5 +1,7 @@
-// When a cron fires, as the manager's scheduler (croniter) reads it: five fields, in UTC. The
-// manager names only the next 20 times of a schedule, which may end before the range in view does.
+// When a cron fires, as the manager's scheduler (croniter) reads it: five fields, on
+// the clock of the pipeline's time zone (`next_run_after` in pipeline_scheduler.py). The manager names only the next 20 times of a schedule, which may end before the range in view does.
+
+import { offsetIn } from './day'
 
 const MIN = 60_000
 const DAY = 24 * 60 * MIN
@@ -64,14 +66,30 @@ function numbersOf(text: string, field: Field): Set<number> | null {
   return out
 }
 
-/** The times from `from` to `to` (epoch ms) at which `cron` fires, oldest first; null for a cron
- * with croniter's rarer signs (`L`, `W`, `#`). */
-export function cronTimes(cron: string, from: number, to: number): number[] | null {
+/** The moments at which a clock shows a time (ms as if the clock were UTC) on a day it changes: two
+ * when the hour comes twice, and the moment of the change when it skips the time (`caughtUp`) or none. */
+function momentsAt(shown: number, offset: (at: number) => number, caughtUp: boolean): number[] {
+  const [before, after] = [shown - offset(shown - DAY), shown - offset(shown + DAY)]
+  const real = [...new Set([before, after])].filter((at) => at + offset(at) === shown)
+  if (real.length || !caughtUp) return real.sort((a, b) => a - b)
+  let [low, high] = [after, before]
+  while (high - low > MIN) {
+    const middle = low + Math.floor((high - low) / 2 / MIN) * MIN
+    if (offset(middle) === offset(high)) high = middle
+    else low = middle
+  }
+  return [high]
+}
+
+/** The times from `from` to `to` (epoch ms) at which `cron` fires on that zone's clock, oldest first;
+ * null for a cron with croniter's rarer signs (`L`, `W`, `#`), and for a zone the browser does not know. */
+export function cronTimes(cron: string, zone: string, from: number, to: number): number[] | null {
   const text = cron.trim().toLowerCase()
   const parts = (ALIASES[text] ?? text).split(/\s+/).map((p) => (p === '?' ? '*' : p))
   if (parts.length !== 5) return null
   const read = parts.map((p, i) => numbersOf(p, FIELDS[i]))
-  if (read.includes(null)) return null
+  const offset = offsetIn(zone)
+  if (read.includes(null) || !offset) return null
   const [minutes, hours, days, months, weekdays] = read as Set<number>[]
   // A day of the month and a weekday, both given: either one will do. "*/2" gives days, "*" none.
   const open = (all: Set<number>, field: number, other: number) =>
@@ -81,16 +99,21 @@ export function cronTimes(cron: string, from: number, to: number): number[] | nu
     const [day, weekday] = [days.has(d.getUTCDate()), weekdays.has(d.getUTCDay())]
     return months.has(d.getUTCMonth() + 1) && (either ? day || weekday : day && weekday)
   }
-  const out: number[] = []
+  const out = new Set<number>()
   const inOrder = (all: Set<number>) => [...all].sort((a, b) => a - b)
   const [everyHour, everyMinute] = [inOrder(hours), inOrder(minutes)]
-  for (let day = Math.floor(from / DAY) * DAY; day <= to; day += DAY) {
+  // The night the clock goes back, a cron that names its hours fires at the first of the two alone.
+  // And one that runs every hour does not make up for the hour that is skipped.
+  const inBoth = parts[1].startsWith('*')
+  for (let day = Math.floor(from / DAY) * DAY - DAY; day <= to + DAY; day += DAY) {
     if (!dayFits(new Date(day))) continue
+    const [ahead, later] = [offset(day - DAY), offset(day + 2 * DAY)]
     for (const h of everyHour)
       for (const m of everyMinute) {
-        const t = day + (h * 60 + m) * MIN
-        if (t >= from && t <= to) out.push(t)
+        const shown = day + (h * 60 + m) * MIN
+        const moments = ahead === later ? [shown - ahead] : momentsAt(shown, offset, hours.size < 24)
+        for (const t of inBoth ? moments : moments.slice(0, 1)) if (t >= from && t <= to) out.add(t)
       }
   }
-  return out
+  return inOrder(out)
 }

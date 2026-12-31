@@ -143,6 +143,34 @@ def test_the_fire_time_helper_bounds_itself_whoever_calls_it(db, scheduled):
     assert len(_upcoming(row, 1)) == 1
 
 
+def test_the_next_runs_of_a_schedule_are_on_its_zones_clock(client, db, monkeypatch):
+    from reflowfy.reflow_manager import schedule_routes
+
+    monkeypatch.setattr(schedule_routes, "database_now", lambda db: datetime(2026, 10, 24, 12))
+    row = PipelineSchedule(
+        pipeline_name="zoned",
+        schedule_name="daily",
+        cron_expression="0 6 * * *",
+        timezone="Asia/Jerusalem",
+        runtime_params={},
+        next_run_at=datetime(2026, 10, 24, 3),
+        paused=True,
+    )
+    db.add(row)
+    db.commit()
+
+    (resumed,) = client.post("/schedules/zoned/resume").json()["schedules"]
+    # 06:00 there: the clock goes back that night, so it is 04:00 in UTC, not 03:00.
+    assert (resumed["timezone"], resumed["next_run_at"]) == (
+        "Asia/Jerusalem",
+        "2026-10-25T04:00:00",
+    )
+    (listed,) = client.get("/schedules", params={"upcoming": 2}).json()["schedules"]
+    assert listed["upcoming_runs"] == ["2026-10-25T04:00:00", "2026-10-26T04:00:00"]
+    (stats,) = client.get("/schedules/zoned/stats").json()["schedules"]
+    assert stats["timezone"] == "Asia/Jerusalem"
+
+
 @pytest.mark.parametrize("upcoming", [-1, 21])
 def test_list_schedules_upcoming_out_of_range_is_422(client, upcoming):
     assert client.get("/schedules", params={"upcoming": upcoming}).status_code == 422
@@ -196,6 +224,7 @@ def test_schedule_stats_aggregates_the_pipelines_executions(client, scheduled):
     assert by_name["hourly"] == {
         "schedule_name": "hourly",
         "cron_expression": "0 * * * *",
+        "timezone": "UTC",
         "next_run_at": (T0 + timedelta(minutes=5)).isoformat(),
         "enabled": True,
         "paused": False,

@@ -615,7 +615,7 @@ test.describe('scheduled runs', () => {
 
   test('are ahead of now, one by one or together, and say when and by which schedule', async ({ page, api, server }) => {
     api.db.schedules = [
-      schedule({ pipeline_name: 'orders_sync', schedule_name: 'lunch', cron_expression: daily(30) }),
+      schedule({ pipeline_name: 'orders_sync', schedule_name: 'lunch', cron_expression: daily(30), next_run_at: at(-30) }),
       schedule({ pipeline_name: 'billing', schedule_name: 'often', cron_expression: '*/2 * * * *', next_run_at: at(-2) }),
       schedule({ pipeline_name: 'billing', schedule_name: 'too', cron_expression: daily(14), next_run_at: at(-14) }),
       schedule({ pipeline_name: 'resting', schedule_name: 'p', cron_expression: '* * * * *', paused: true }),
@@ -661,7 +661,7 @@ test.describe('scheduled runs', () => {
   })
 
   test('are left out when the legend turns them off, or the filter does not name them', async ({ page, api, server }) => {
-    api.db.schedules = [schedule({ pipeline_name: 'orders_sync', cron_expression: daily(30) }), schedule({ pipeline_name: 'billing', cron_expression: daily(40), next_run_at: at(-40) })]
+    api.db.schedules = [schedule({ pipeline_name: 'orders_sync', cron_expression: daily(30), next_run_at: at(-30) }), schedule({ pipeline_name: 'billing', cron_expression: daily(40), next_run_at: at(-40) })]
     await show(page, api, server, [run('a', 60, 30)])
     await expect(row(page, 'orders_sync').getByRole('button')).toHaveCount(2)
     await filter(page).fill('orders')

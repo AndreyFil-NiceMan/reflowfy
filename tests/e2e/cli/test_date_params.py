@@ -12,7 +12,8 @@ from datetime import date, datetime
 from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
-    AbstractPipeline, Param, PipelineParameter, RuntimeParams, console_destination, mock_source
+    AbstractPipeline, Param, PipelineParameter, RuntimeParams, ScheduledRun, console_destination,
+    mock_source,
 )
 
 
@@ -134,6 +135,8 @@ declared("cli_dates_zone", Annotated[datetime, Param(timezone="UTC")])
 declared("cli_dates_default", Annotated[datetime, Param(default=datetime(2026, 1, 1))])
 declared("cli_dates_day", Annotated[date, Param(timezone="UTC")])
 declared("cli_dates_no_zone", datetime, timezone="Israel Time")
+NIGHTLY = [ScheduledRun(name="nightly", cron="0 6 * * *", params={})]
+declared("cli_cron_no_zone", str, timezone="Jerusalem", schedules=NIGHTLY)
 """
 
 
@@ -151,6 +154,7 @@ def test_validate_lists_every_wrong_object(project: Project) -> None:
         'P.when: write the default as text, as "2026-01-01T00:00:00Z"',
         "P.when is a day: leave out timezone= and text_format=",
         'cli_dates_no_zone: timezone is a zone\'s name, as "Asia/Jerusalem" or "UTC", got',
+        'cli_cron_no_zone: timezone is a zone\'s name, as "Asia/Jerusalem" or "UTC", got',
     ):
         assert told in out, f"{told}\n{result}"
 

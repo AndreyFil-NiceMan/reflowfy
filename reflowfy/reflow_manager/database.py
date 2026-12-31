@@ -175,6 +175,8 @@ def _apply_column_migrations() -> None:
         "DEFAULT FALSE",
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_at TIMESTAMP",
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused_reason TEXT",
+        # The pipeline's zone, whose clock the cron is on; the startup sync fills it
+        "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS timezone VARCHAR(255)",
         # The history sync's last failure, on its lease row (GET /analytics/status)
         "ALTER TABLE analytics_sync_state ADD COLUMN IF NOT EXISTS last_error_type VARCHAR(255)",
         "ALTER TABLE analytics_sync_state ADD COLUMN IF NOT EXISTS last_error_stream VARCHAR(32)",

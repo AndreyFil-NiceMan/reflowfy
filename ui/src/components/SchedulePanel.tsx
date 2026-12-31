@@ -26,7 +26,7 @@ export function SchedulePanel({ asked, schedule: s, onOpen, onClose }: { asked: 
       open={asked !== null}
       onClose={onClose}
       title={s?.schedule_name ?? asked}
-      sub={s && `${s.pipeline_name} · ${cronText(s.cron)}`}
+      sub={s && `${s.pipeline_name} · ${cronText(s.cron, s.timezone)}`}
       actions={
         s && (
           <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/pipelines/${s.pipeline_name}`}>
@@ -101,7 +101,7 @@ function Details({ s, onOpen }: { s: Schedule; onOpen: (s: Schedule) => void }) 
         )}
         <dt>Cron</dt>
         <dd>
-          <span className="mono">{s.cron}</span> <span className="dim ml-1">UTC</span>
+          <span className="mono">{s.cron}</span> <span className="dim ml-1">{s.timezone}</span>
         </dd>
         <dt>Parameters</dt>
         <dd>
@@ -162,7 +162,7 @@ function Details({ s, onOpen }: { s: Schedule; onOpen: (s: Schedule) => void }) 
             {siblings.map((x) => (
               <Button key={x.schedule_name} variant="outline" className="h-10 justify-start" onClick={() => onOpen(x)}>
                 {x.schedule_name}
-                <span className="font-normal text-muted-foreground">{cronText(x.cron)}</span>
+                <span className="font-normal text-muted-foreground">{cronText(x.cron, x.timezone)}</span>
                 {scheduleStanding(x) === 'undeclared' ? (
                   <span className="ml-auto font-normal text-muted-foreground">Not in the code any more</span>
                 ) : (

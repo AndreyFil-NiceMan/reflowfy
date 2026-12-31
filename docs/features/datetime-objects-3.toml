@@ -1,0 +1,52 @@
+feature = "Cron schedules on the clock of the pipeline's timezone, Israel time by default"
+plan = "docs/plans/datetime-objects.md"
+step = 3
+
+[[cover]]
+what = """A cron is read on the clock of the pipeline's zone, also over the nights the clock changes,
+for the next run, a resume and the upcoming runs; the API says the zone."""
+crosses = "services"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/reflow_manager/pipeline_scheduler.py",
+    "reflowfy/reflow_manager/schedule_routes.py",
+    "reflowfy/store/models.py",
+    "reflowfy/contracts/schedules.py",
+    "reflowfy/contracts/pipelines.py",
+]
+unit = [
+    "tests/unit/test_pipeline_scheduler.py::test_a_named_hour_runs_once_a_day_on_the_zones_clock",
+    "tests/unit/test_pipeline_scheduler.py::test_every_hour_goes_on_in_real_time",
+    "tests/unit/test_pipeline_scheduler.py::test_a_cron_written_as_one_word_goes_through_the_night_too",
+    "tests/unit/test_pipeline_scheduler.py::test_a_row_without_a_zone_is_in_utc",
+    "tests/unit/test_schedule_routes.py::test_the_next_runs_of_a_schedule_are_on_its_zones_clock",
+    "tests/unit/test_datetime_objects.py::TestADeclaration::test_a_schedule_says_its_zone",
+    "tests/unit/test_datetime_objects.py::TestADeclaration::test_a_wrong_zone_of_a_pipeline_with_a_schedule_does_not_register",
+]
+e2e = [
+    "tests/e2e/test_schedule.py::TestScheduleListEndpoint::test_a_cron_is_on_the_pipelines_clock",
+    "tests/e2e/test_schedule.py::TestScheduleListEndpoint::test_a_named_hour_that_comes_twice_runs_once",
+    "tests/e2e/cli/test_date_params.py::test_validate_lists_every_wrong_object",
+]
+
+[cover.observability]
+none = "no new outcome: schedule_registered and schedule_updated, which there were, now also say the zone"
+
+[[cover]]
+what = """A schedule an older version stored, in UTC, moves to its pipeline's zone at the first start:
+its next run is the earlier of the two, so no day is left without its run. (West of the old
+zone a daily one can run twice that day; a paused one counts from its resume. Documented.)"""
+crosses = "services"
+source = [
+    "reflowfy/reflow_manager/pipeline_scheduler.py",
+    "reflowfy/reflow_manager/database.py",
+]
+unit = [
+    "tests/unit/test_pipeline_scheduler.py::test_a_schedule_of_an_older_version_moves_to_the_pipelines_clock",
+    "tests/unit/test_pipeline_scheduler.py::test_a_new_cron_and_a_new_schedule_count_from_now_on_the_pipelines_clock",
+    "tests/unit/test_db_hardening.py::test_a_missing_schedule_timezone_column_is_added",
+]
+e2e = ["tests/e2e/test_run_lifecycle.py::test_a_schedule_of_an_older_version_moves_to_the_pipelines_clock"]
+
+[cover.observability]
+none = "no new outcome: the move is logged as schedule_updated, which there was, now with the zone"

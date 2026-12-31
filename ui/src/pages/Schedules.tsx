@@ -128,7 +128,7 @@ export function Schedules() {
                         <span className="ml-2 text-muted-foreground">{s.schedule_name}</span>
                       </span>
                     </TableCell>
-                    <TableCell>{cronText(s.cron)}</TableCell>
+                    <TableCell>{cronText(s.cron, s.timezone)}</TableCell>
                     <TableCell>
                       {scheduleStanding(s) === 'undeclared' ? (
                         <span className="dim">Not in the code any more</span>
