@@ -89,6 +89,10 @@ the time. For the same time on another date, or a next midnight, the docs give `
 What is computed from a parameter (`+`, `.replace()`, `.astimezone()`) is of the same class. A `date` parameter is a small subclass of `date` in the same way.
 `str(since)`, `f"{since}"` and `{{ since }}` give `2026-12-27T17:30:00+02:00`, with a `T`, and `2026-12-27T15:30:00Z` in UTC.
 
+**One parameter in another zone** (the user asked for it, 2026-12-31): `until: Annotated[datetime, Param(timezone="America/New_York")]`. A parameter's own `timezone=`
+wins over the pipeline's, which is the default for the rest. It is the `timezone=` that a `str` parameter has since 1.3.5, checked at registration in the same way.
+Comparing and subtracting two parameters of different zones goes by the moment.
+
 **What a caller sends does not change**: `2026-12-27T15:30:00Z` or `+02:00`, from the console, the API, `-p`, a schedule. In Python code, `start_pipeline(params=)`,
 `run_pipeline(params=)` and `make_params` also take a `datetime` with a zone, or a `date`. A hand-written `PipelineParameter` keeps `str` with `format=`.
 
@@ -110,7 +114,7 @@ For "until now" write `until = runtime_params.get("until") or datetime.now(...)`
 |---|---|
 | `timezone = "Israel Time"` on a pipeline with a `datetime` parameter | `changed_orders: timezone is a zone's name, as "Asia/Jerusalem" or "UTC", got 'Israel Time'` (at registration) |
 | `Annotated[datetime, Param(format="datetime")]`, or `text_format=` | `ChangedOrdersParams.since is a datetime already: leave out format=; to write it another way: f"{since:%d/%m/%Y}"` |
-| `Annotated[datetime, Param(timezone="Asia/Jerusalem")]` | `ChangedOrdersParams.since: the zone of a datetime is set once, on the pipeline: timezone = "Asia/Jerusalem"` |
+| `Annotated[date, Param(timezone="Asia/Jerusalem")]` | `ChangedOrdersParams.day: a date has no time zone; timezone= is for a datetime` |
 | `default=datetime(...)` | `ChangedOrdersParams.since: write the default as text, as "2026-01-01T00:00:00Z"` |
 | `list[datetime]`, `Union[datetime, int]` | today's refusal, which names what is allowed, with `datetime` and `date` in the list |
 | A caller sends `2026-12-27 17:30:00` | today's message: `Parameter 'since' must be a date and time with a zone, as 2026-12-27T15:30:00Z, got '2026-12-27 17:30:00'` (422) |
@@ -154,7 +158,7 @@ the row of `run_pipeline`, the params of `start_pipeline`. Read: on the worker, 
 ## What is left out
 
 - Cron in the pipeline's zone: another feature (question 1).
-- `list[datetime]`, choices of dates, `time`, and a zone of its own for one parameter: `since.astimezone(ZoneInfo("UTC"))` does it.
+- `list[datetime]`, choices of dates, `time`.
 - Keys marked `internal=True`: what `define_source` writes there still reaches the steps as JSON gives it back, so a `datetime` arrives as text, as today. The docs say to declare them `str`.
 - More than microseconds: Python has six digits. A longer fraction is cut in the object; `str` with `format="datetime"` keeps it.
 - Removing `text_format=` or `timezone=` on a `str` parameter: they shipped in 1.3.5 and stay.
@@ -168,7 +172,7 @@ from the framework's `str`. The check for misspelt settings does not compare nam
 ## How we know it is done
 
 1. Each way in (a run, a default, the DLQ, a schedule, `start_pipeline`, an end-of-run hook, `reflowfy test`, `run_pipeline`, a replayed fixture) gives the hooks the same moment with the pipeline's `ZoneInfo`, compared by its text and its zone's key, in winter, summer and both hours of the clock change. (unit)
-2. The table "Counting with it"; over both clock changes `a + (b - a) == b`, and windows by a running hour, by an index and by a range cut in N parts have no gap and no overlap; `.astimezone()` gives what Python's own gives for each half hour of a year in five zones. (unit)
+2. The table "Counting with it"; over both clock changes `a + (b - a) == b`, and windows by a running hour, by an index and by a range cut in N parts have no gap and no overlap; `.astimezone()` gives what Python's own gives for each half hour of a year in five zones. (unit) Also: a parameter\'s own `timezone=` wins over the pipeline\'s, and two parameters of different zones compare and subtract by the moment. (unit)
 3. A run in Docker with `since=2026-12-27T15:30:00Z` gives `define_source`, a step, `define_destination` and the end-of-run hook the object, and the run's row keeps what was sent. (e2e)
 4. The example's query returns only the 17:31 row on PostgreSQL, from a `timestamp` and a `timestamptz` column, cut into jobs by `id_column` and not; the bound value is the same text in planning and in the job. (e2e; the value in unit)
 5. A value in an Elasticsearch query, an API body, an own source and a `define_jobs` record is the same text on a worker, in `run_pipeline` and in a step's lookup; in a record it is never `{}`. (unit)
@@ -199,7 +203,7 @@ Round 1: none passed it. All three: hours and comparisons go wrong when the cloc
 The expert and the skeptic: the first plan bound every zoned `datetime` as text, which would have changed lookups of authors who use none of this, and
 touching `to_json_safe` would have changed stored hashes; now only a parameter's own value is written, by one function. The expert: a value in an API body, an own
 source or a `define_jobs` record would have failed the run, and `{{ since | urlencode }}` gave another text. The user: messages for more mistakes, `Z` in UTC,
-records. The skeptic: options nobody would miss are gone (a zone for one parameter, a `datetime` as default), smaller steps, and choice (c) of question 1.
+records. The skeptic: options nobody would miss are gone (a `datetime` as default; a zone for one parameter too, until the user asked for it), smaller steps, and choice (c) of question 1.
 
 
 Round 2: none passed it, each with blockers that are solved here as they proposed; there is no third round, so nobody has read these solutions again.
