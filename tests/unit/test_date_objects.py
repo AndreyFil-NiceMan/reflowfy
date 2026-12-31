@@ -229,13 +229,21 @@ class TestSources:
 
     def test_an_own_source_is_tested_as_a_worker_rebuilds_it(self, mock_source: Any) -> None:
         class ReadsText(OwnSource):
-            def __init__(self, since: Any, body: Any) -> None:
+            def __init__(self, since: Any, body: Any, last: Any) -> None:
                 super().__init__(since, body)
+                self.config["last"] = str(last)
+                self.last = last
                 self.since = date.fromisoformat(since) if isinstance(since, str) else since
                 self.held = SimpleNamespace(body=body)
 
             def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> List[Any]:
-                return [{"year": self.since.year, "body": json.dumps(self.held.body)}]
+                return [
+                    {
+                        "year": self.since.year,
+                        "last": type(self.last).__name__,
+                        "body": json.dumps(self.held.body),
+                    }
+                ]
 
         @transformation("day_looked_up")
         def looked_up(records: List[Any], runtime_params: Any) -> List[Any]:
@@ -243,7 +251,7 @@ class TestSources:
 
         def jobs(self: Any, params: Any) -> Any:
             for _ in range(40):
-                yield ReadsText(params["day"], {"from": params["day"]})
+                yield ReadsText(params["day"], {"from": params["day"]}, params["day"])
 
         pipeline(
             "day_reads_text",
@@ -255,6 +263,7 @@ class TestSources:
         rows = run_pipeline("day_reads_text", params={"day": SENT}).sent
         row = {
             "year": 2026,
+            "last": "str",
             "body": json.dumps({"from": SENT}),
             "found": [{"data": {"stub": True}}],
         }

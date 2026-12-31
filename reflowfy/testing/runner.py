@@ -26,7 +26,7 @@ from typing import (
 
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.literal import literal_params
-from reflowfy.core.moments import check_own_dates, plain_moments, read_back
+from reflowfy.core.moments import check_own_dates, object_params, plain_moments, read_back
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import PushPipeline
@@ -390,7 +390,9 @@ def execute(
                     # not a BaseSource (a test double) has no descriptor to check.
                     if isinstance(sub, BaseSource):
                         descriptor = SourceFactory.serialize(sub, pipeline_name=fork.name)
-                        if sub.given_a_date:
+                        if object_params(fork):
+                            # An own source may keep the date beside its config, which holds
+                            # text: run it as a worker does, rebuilt from the config.
                             session.main_sources.discard(id(sub))
                             sub = SourceFactory.from_descriptor(descriptor)
                             session.main_sources.add(id(sub))

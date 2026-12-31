@@ -490,7 +490,10 @@ class JobSlices:
         choice = getattr(pipeline, "transform_per_slice", None)
         if choice is False or len(records) <= self.size:
             return False
-        saved = without_objects(pipeline, runtime_params)
+        try:
+            saved = without_objects(pipeline, runtime_params)
+        except ValueError:  # the source's fetch wrote something else in a declared date
+            return False
         if not await asyncio.to_thread(self.can_save, records, saved):
             return False
         if choice is not True:

@@ -109,10 +109,6 @@ class BaseSource(ABC):
     # travels in the job message beside ``config`` and is kept by ``split()``.
     retry: Optional[RetryConfig] = None
 
-    # Whether its config was given a parameter's date: what an own source keeps of it beside its
-    # config is a date here and text where a worker rebuilds it, so a test rebuilds it too.
-    given_a_date: bool = False
-
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         wrap_source_class(cls)
@@ -130,7 +126,6 @@ class BaseSource(ABC):
         # A parameter's date as its text: a worker rebuilds the source from JSON, so its
         # config holds nothing else there, and a test and a step's lookup must see the same.
         self.config: Dict[str, Any] = as_text(config)
-        self.given_a_date = self.config is not config
 
     @classmethod
     def from_config(cls: "type[_S]", config: Dict[str, Any]) -> _S:

@@ -1104,3 +1104,24 @@ async def test_a_declared_date_a_step_overwrote_loses_no_records(
     if parks:
         await _finish(db, db_file, payload)
     assert _job(db).state == "completed" and _ids(out.sent) == list(range(12))
+
+
+async def test_a_declared_date_the_sources_fetch_overwrote_loses_no_records(
+    db, db_file, monkeypatch, caplog
+):
+    fetch = StaticSource.fetch
+
+    def writes(self: Any, runtime_params: Any, limit: Any = None) -> Any:
+        runtime_params["day"] = str(runtime_params["day"])
+        return fetch(self, runtime_params, limit)
+
+    monkeypatch.setattr(StaticSource, "fetch", writes)
+    out = _Sent()
+    parameters = params_from_typeddict(_DayParams)
+    _use(monkeypatch, out, [enlarge], get_all_parameters=lambda: parameters)
+    payload = _payload()
+    payload["metadata"]["runtime_params"] = {"day": "2026-12-27"}
+
+    assert await _run(db_file, payload) is True
+    assert _job(db).state == "completed" and _ids(out.sent) == list(range(12))
+    assert len(_events(caplog, "record_rate_park_unavailable")) == 1

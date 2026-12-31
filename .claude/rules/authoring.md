@@ -132,8 +132,8 @@ With `text_format=` the text no longer says its zone, so `apply_defaults` marks 
 place that reads params back from JSON calls it; one that saves them calls `without_objects`, which
 writes declared keys only, since another key would come back as text, and raises when a step put
 something else in one: the job is then not parked. `BaseSource.__init__` writes the text into a
-source's config, and the testing kit runs a source whose config was
-given one (`given_a_date`) as a worker rebuilds it; not a metaclass, which stops a source
+source's config, and the testing kit runs every source of a
+pipeline that declares one as a worker rebuilds it; not a metaclass, which stops a source
 that is also a `Protocol` or a pydantic model from loading. The class is the mark: a `date` the author made is bound and passed on as it is.
 
 **Declaring one is the recommended style, not a requirement.** A pipeline with no parameters of its

@@ -60,7 +60,7 @@ def sent_params(params: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _object_params(pipeline: Any) -> List[Any]:
+def object_params(pipeline: Any) -> List[Any]:
     """The parameters of ``pipeline`` that its hooks get as objects."""
     declare: Any = getattr(pipeline, "get_all_parameters", None)
     declared: Any = declare() if declare else ()
@@ -75,7 +75,7 @@ def with_objects(pipeline: Any, params: Dict[str, Any]) -> Dict[str, Any]:
             another way, or a hook wrote something else there.
     """
     read = dict(params)
-    for param in _object_params(pipeline):
+    for param in object_params(pipeline):
         if read.get(param.name) is not None:
             wrong = param.validate(read[param.name])
             if wrong:
@@ -95,7 +95,7 @@ def check_own_dates(pipeline: Any, params: Dict[str, Any]) -> None:
 def read_back(pipeline: Any, params: Dict[str, Any]) -> Dict[str, Any]:
     """What a frozen step wrote to the params, read from its fixture: :func:`with_objects`
     without the check, since the step may have written anything."""
-    declared = {param.name: param for param in _object_params(pipeline)}
+    declared = {param.name: param for param in object_params(pipeline)}
     return {k: declared[k].for_hooks(v) if k in declared else v for k, v in params.items()}
 
 
@@ -108,7 +108,7 @@ def without_objects(pipeline: Any, params: Dict[str, Any]) -> Dict[str, Any]:
             it would not come back the same.
     """
     saved = dict(params)
-    for param in _object_params(pipeline):
+    for param in object_params(pipeline):
         value = saved.get(param.name)
         if value is None:
             continue
