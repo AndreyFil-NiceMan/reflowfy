@@ -125,10 +125,10 @@ unit = [
 
 [cover.e2e_exempt]
 "reflowfy/core/abstract_pipeline.py:472" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_by_hand_it_is_text)"
-"reflowfy/core/abstract_pipeline.py:797" = "a pipeline declared wrongly does not register, so no service runs it; unit-tested (test_a_wrong_one_says_what_to_write)"
-"reflowfy/core/abstract_pipeline.py:854" = "a pipeline declared wrongly does not register, so no service runs it; unit-tested (test_a_wrong_one_says_what_to_write)"
-"reflowfy/core/abstract_pipeline.py:856" = "a pipeline declared wrongly does not register, so no service runs it; unit-tested (test_a_wrong_one_says_what_to_write)"
-"reflowfy/core/abstract_pipeline.py:858" = "a pipeline declared wrongly does not register, so no service runs it; unit-tested (test_a_wrong_one_says_what_to_write)"
+"reflowfy/core/abstract_pipeline.py:797" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_a_wrong_one_says_what_to_write)"
+"reflowfy/core/abstract_pipeline.py:854" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_a_wrong_one_says_what_to_write)"
+"reflowfy/core/abstract_pipeline.py:856" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_a_wrong_one_says_what_to_write)"
+"reflowfy/core/abstract_pipeline.py:858" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_a_wrong_one_says_what_to_write)"
 
 [cover.observability]
 none = "checked while the project loads; its failure is the registration log line there is"

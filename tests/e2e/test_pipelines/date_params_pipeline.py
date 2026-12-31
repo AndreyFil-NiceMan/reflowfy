@@ -19,11 +19,11 @@ from reflowfy import (
     Param,
     RuntimeParams,
     api_destination,
-    job,
     run_pipeline,
     sql_source,
     transformation,
 )
+from reflowfy.core.planning import PlannedJob
 from tests.e2e.test_pipelines.destinations import e2e_http_runtime_params
 from tests.e2e.test_pipelines.framework_gaps_pipelines import SQL_URL, gap_url
 from tests.e2e.test_pipelines.sources import e2e_mock
@@ -165,7 +165,7 @@ class ParkedDateParams(RuntimeParams, total=False):
     day: Required[date]
     until: date  # never sent: a parked job without it
     run: Required[str]
-    how: Annotated[str, Param("What the pipeline does with the day", default="slices")]
+    how: Required[Annotated[str, Param("What the pipeline does with the day")]]
 
 
 class FifteenRecords(BaseSource):
@@ -215,7 +215,7 @@ class E2EParkedDate(AbstractPipeline[ParkedDateParams]):
         how = runtime_params["how"]
         own: Dict[str, Any] = {"job": date(2026, 1, 1), "job_text": "27/12/2026"}
         source = FifteenRecords([runtime_params["day"]], how)
-        yield job(source, **({"day": own[how]} if how in own else {}))
+        yield PlannedJob(source, {"day": own[how]} if how in own else {})
 
     def define_transformations(
         self, records: List[Any], runtime_params: ParkedDateParams

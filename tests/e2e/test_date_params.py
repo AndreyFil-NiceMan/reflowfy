@@ -122,8 +122,9 @@ def _ended(api: httpx.Client, execution_id: str) -> Dict[str, Any]:
     while stats.get("state") not in ("completed", "failed") and time.monotonic() < deadline:
         stats = api.get(f"/executions/{execution_id}/stats").json()
         time.sleep(POLL_INTERVAL)
-    (job,) = api.get(f"/executions/{execution_id}/jobs").json()
-    return {**job, "run_state": stats["state"]}
+    jobs = api.get(f"/executions/{execution_id}/jobs").json()
+    assert len(jobs) == 1, stats
+    return {**jobs[0], "run_state": stats["state"]}
 
 
 def _received(run: str, day: str) -> List[int]:
