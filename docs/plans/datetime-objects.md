@@ -69,9 +69,10 @@ class ChangedOrders(AbstractPipeline[ChangedOrdersParams]):
 
 `Optional[datetime]` and `datetime | None` are optional ones, as for the other types.
 
-`timezone` on the pipeline is a zone's name, default `None`, which is UTC. It is for its `datetime` parameters and nothing else: cron schedules stay in UTC, and
-a `str` parameter with `format="datetime"` stays as it is today. A pipeline with both `timezone` and schedules says so in one log line when it registers, and
-`reflowfy validate` says when `timezone` has no `datetime` parameter to work on (question 1).
+`timezone` on the pipeline is a zone's name. **Its default is `"Asia/Jerusalem"`** (the user, 2026-12-31: "set it per pipeline, but the default is Israel time"); a team elsewhere writes its own zone, or
+`timezone = "UTC"`. It is for its `datetime` parameters and nothing else: cron schedules stay in UTC, and
+a `str` parameter with `format="datetime"` stays as it is today. A pipeline with schedules and a `datetime` parameter says so in one log line when it registers, with the zone, and
+`reflowfy validate` says when a `timezone` the class itself sets has no `datetime` parameter to work on (question 1).
 
 **Counting with it.** The value is a small subclass of `datetime`, so `isinstance`, pyright and every method work. It differs where Python's own class
 goes wrong with a time zone, on the two nights the clock changes: every sum, difference and comparison goes by real time. Tried with a prototype in
@@ -167,7 +168,7 @@ from the framework's `str`. The check for misspelt settings does not compare nam
 
 ## How we know it is done
 
-1. Each way in (a run, a default, the DLQ, a schedule, `start_pipeline`, an end-of-run hook, `reflowfy test`, `run_pipeline`, a replayed fixture) gives the hooks the same moment with the pipeline's `ZoneInfo`, compared by its text and its zone's key, in winter, summer and both hours of the clock change. (unit)
+1. Each way in (a run, a default, the DLQ, a schedule, `start_pipeline`, an end-of-run hook, `reflowfy test`, `run_pipeline`, a replayed fixture) gives the hooks the same moment with the pipeline's `ZoneInfo`, compared by its text and its zone's key, in winter, summer and both hours of the clock change. (unit) Without `timezone` on the class it is Israel time; with `"UTC"` the text ends with `Z`. (unit)
 2. The table "Counting with it"; over both clock changes `a + (b - a) == b`, and windows by a running hour, by an index and by a range cut in N parts have no gap and no overlap; `.astimezone()` gives what Python's own gives for each half hour of a year in five zones. (unit)
 3. A run in Docker with `since=2026-12-27T15:30:00Z` gives `define_source`, a step, `define_destination` and the end-of-run hook the object, and the run's row keeps what was sent. (e2e)
 4. The example's query returns only the 17:31 row on PostgreSQL, from a `timestamp` and a `timestamptz` column, cut into jobs by `id_column` and not; the bound value is the same text in planning and in the job. (e2e; the value in unit)
