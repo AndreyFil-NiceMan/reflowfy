@@ -3,6 +3,7 @@
 import copy
 import json
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Protocol, Union, cast
 
 import pytest
@@ -28,7 +29,7 @@ from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
 from reflowfy.core import pipeline_discovery
 from reflowfy.core.abstract_pipeline import params_from_typeddict
-from reflowfy.core.moments import ParamDate, as_text
+from reflowfy.core.moments import ParamDate, as_text, with_objects, without_objects
 from reflowfy.core.pipeline_starts import check_target
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.execution.job_runner import run_job_records, run_job_records_async
@@ -166,6 +167,15 @@ class TestTheValue:
         assert (day == DAY, day - DAY) == (True, timedelta(0))
         assert to_json_safe({"day": day}) == {"day": SENT}
 
+    def test_a_saved_job_holds_its_text(self) -> None:
+        made = pipeline("day_saved")
+        given = {"day": ParamDate(2026, 12, 27), "until": None, "n": 1}
+        saved = without_objects(made, given)
+        assert saved == {"day": SENT, "until": None, "n": 1}
+        assert with_objects(made, saved) == given
+        with pytest.raises(ValueError, match="'day' is declared a date and holds datetime"):
+            without_objects(made, {"day": datetime(2026, 12, 27)})
+
     def test_it_is_written_as_text_wherever_it_is(self) -> None:
         day = ParamDate(2026, 12, 27)
         assert as_text({"a": [day, (1, day)], "b": {"c": day}, "d": 1}) == {
@@ -217,22 +227,38 @@ class TestSources:
         rebuilt = SourceFactory.from_descriptor(wire)
         assert run_job_records(rebuilt, made, {"day": SENT})[1] == [main, in_step]
 
-    def test_an_own_source_is_tested_as_a_worker_rebuilds_it(self) -> None:
+    def test_an_own_source_is_tested_as_a_worker_rebuilds_it(self, mock_source: Any) -> None:
         class ReadsText(OwnSource):
             def __init__(self, since: Any, body: Any) -> None:
                 super().__init__(since, body)
                 self.since = date.fromisoformat(since) if isinstance(since, str) else since
-                self.body = body
+                self.held = SimpleNamespace(body=body)
 
             def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> List[Any]:
-                return [{"year": self.since.year, "body": json.dumps(self.body)}]
+                return [{"year": self.since.year, "body": json.dumps(self.held.body)}]
 
-        def source(self: Any, params: Any) -> BaseSource:
-            return ReadsText(params["day"], {"from": params["day"]})
+        @transformation("day_looked_up")
+        def looked_up(records: List[Any], runtime_params: Any) -> List[Any]:
+            return [{**r, "found": OwnSource(1, 2).fetch(runtime_params)} for r in records]
 
-        pipeline("day_reads_text", define_source=source)
-        (row,) = run_pipeline("day_reads_text", params={"day": SENT}).sent
-        assert row == {"year": 2026, "body": json.dumps({"from": SENT})}
+        def jobs(self: Any, params: Any) -> Any:
+            for _ in range(40):
+                yield ReadsText(params["day"], {"from": params["day"]})
+
+        pipeline(
+            "day_reads_text",
+            define_jobs=jobs,
+            define_transformations=lambda self, records, params: [looked_up],
+        )
+        # Each lookup answered by the test: none is taken for a job's source that was rebuilt.
+        mock_source(OwnSource, records=[{"stub": True}])
+        rows = run_pipeline("day_reads_text", params={"day": SENT}).sent
+        row = {
+            "year": 2026,
+            "body": json.dumps({"from": SENT}),
+            "found": [{"data": {"stub": True}}],
+        }
+        assert rows == [row] * 40
 
     def test_a_sources_own_constructor_gets_the_date(self) -> None:
         class HasRegion(Protocol):

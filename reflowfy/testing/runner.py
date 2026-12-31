@@ -26,7 +26,7 @@ from typing import (
 
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.literal import literal_params
-from reflowfy.core.moments import as_text, check_own_dates, plain_moments, read_back
+from reflowfy.core.moments import check_own_dates, plain_moments, read_back
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import PushPipeline
@@ -240,13 +240,6 @@ class _Watcher:
 # ---------------------------------------------------------------------------
 
 
-def _keeps_a_date(source: BaseSource) -> bool:
-    """Whether an own source keeps a parameter's date beside its config (``self.day = day``):
-    it is then run as a worker rebuilds it, from the text in the config."""
-    beside = {name: value for name, value in vars(source).items() if name != "config"}
-    return as_text(beside) is not beside
-
-
 def _as_sent(value: Any) -> Any:
     """``value`` with its dicts and lists copied, as a job message read back holds them.
 
@@ -397,7 +390,8 @@ def execute(
                     # not a BaseSource (a test double) has no descriptor to check.
                     if isinstance(sub, BaseSource):
                         descriptor = SourceFactory.serialize(sub, pipeline_name=fork.name)
-                        if _keeps_a_date(sub):
+                        if sub.given_a_date:
+                            session.main_sources.discard(id(sub))
                             sub = SourceFactory.from_descriptor(descriptor)
                             session.main_sources.add(id(sub))
                     fetched, job.records, job.steps, job.destination = run_job_records(

@@ -326,12 +326,13 @@ async def test_a_plan_that_cannot_be_saved_sends_nothing(db, db_file, monkeypatc
     out = _Sent()
     _use(monkeypatch, out, [enlarge])
 
-    async def refuse(*_: Any) -> bool:
+    async def refuse(*_: Any, **__: Any) -> bool:
         return False
 
     monkeypatch.setattr(WorkerExecutor, "_save_park_plan", refuse)
     assert await _run(db_file, _payload()) is False
     assert (_job(db).state, out.sent) == ("failed", [])
+    assert "without saving the records it has left" in _job(db).error_message
 
 
 async def test_a_lifted_limit_transforms_and_sends_the_rest(db, db_file, monkeypatch):
