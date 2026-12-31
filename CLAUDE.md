@@ -54,6 +54,8 @@ pyright needs the casts. Behind a TLS-intercepting proxy set `E2E_PYTHON_IMAGE` 
   (tests, scripts, a version bump), *console* (`ui/`), *normal* (the framework), *protected*
   (dispatch, claims, leases, parking, duplicate protection, rate limits, the job message, database
   columns, secrets). Only the user picks another.
+- **Sort the request first**: `docs/factory/routes.md`. Tell the user the kind in one line; it says what
+  must happen before the work starts.
 - **A new feature is planned first**: `docs/factory/planning.md`. A plan, three agents that check
   it, then the user approves it. Nothing is built before that.
 - **No big pull request.** Work is cut into steps before it is built, each a pull request of about
