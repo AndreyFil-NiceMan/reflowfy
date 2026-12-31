@@ -1,0 +1,19 @@
+feature = "reflowfy test takes a date and time typed on the pipeline's clock"
+no_plan = "a small addition to datetime parameters (docs/plans/datetime-objects.md): the user could only type UTC"
+
+[[cover]]
+what = """`-p since="2026-12-27 17:30:00"` and the prompt of `reflowfy test` read a time without a zone on
+the pipeline's clock. One that clock shows twice or not at all is refused, never guessed."""
+crosses = "nothing"
+source = [
+    "reflowfy/core/moments.py",
+    "reflowfy/cli/commands/preview_inputs.py",
+]
+unit = [
+    "tests/unit/test_date_params.py::TestInATerminal::test_a_time_without_a_zone_is_on_the_pipelines_clock",
+    "tests/unit/test_date_params.py::TestInATerminal::test_a_time_that_is_no_one_moment_there_is_refused",
+]
+e2e = ["tests/e2e/cli/test_date_params.py::test_a_time_is_typed_on_the_pipelines_clock"]
+
+[cover.observability]
+none = "what is typed in a terminal, before a run; the command prints the moment it took"
