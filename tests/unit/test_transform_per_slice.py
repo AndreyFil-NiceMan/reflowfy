@@ -1076,18 +1076,20 @@ async def test_a_date_a_step_put_elsewhere_keeps_the_job_in_one_delivery(
     assert told.reason == "not_json"
 
 
+@pytest.mark.parametrize("chunks", ["", "1"])
 @pytest.mark.parametrize(
     ("written", "parks"),
     [(lambda day: f"{day:%d/%m/%Y}", False), (lambda day: date(2026, 1, 1), True)],
 )
 async def test_a_declared_date_a_step_overwrote_loses_no_records(
-    db, db_file, monkeypatch, caplog, written, parks
+    db, db_file, monkeypatch, caplog, written, parks, chunks
 ):
     @transformation("slice_overwrite")
     def overwrite(records: Any, params: Any) -> Any:
         params["day"] = written(params["day"])
         return records
 
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
     out = _Sent()
     parameters = params_from_typeddict(_DayParams)
     _use(monkeypatch, out, [overwrite], get_all_parameters=lambda: parameters)

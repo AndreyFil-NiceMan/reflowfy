@@ -39,7 +39,6 @@ from typing import (
 
 from reflowfy.core.async_utils import CountedThreads, call_user_code, run_in_thread
 from reflowfy.core.literal import literal
-from reflowfy.core.moments import ParamDate, as_text
 from reflowfy.core.retry import retry_async, retry_sync
 from reflowfy.observability.logging import get_logger
 
@@ -286,14 +285,6 @@ def _warn_if_blocking(source: str) -> None:
         )
 
 
-def _dates_as_text(source: Any) -> None:
-    """A parameter's date a source keeps beside its config (``self.day = day``) as the text a
-    worker's rebuilt source has there: the config itself holds text already."""
-    own: Dict[str, Any] = getattr(source, "__dict__", {})
-    for name in [name for name, value in own.items() if isinstance(value, ParamDate)]:
-        own[name] = as_text(own[name])
-
-
 def _passes_through(source: Any) -> bool:
     """The runner's own fetch, or a nested call of one fetch (``super().fetch``)."""
     return _main.get() is source or _current.get() is source
@@ -382,7 +373,6 @@ def wrap_fetch(original: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(original)
     def fetch(self: Any, *args: Any, **kwargs: Any) -> Any:
-        _dates_as_text(self)
         if _passes_through(self):
             return original(self, *args, **kwargs)
         call = _Call(self, args, kwargs)
@@ -407,7 +397,6 @@ def wrap_fetch_async(original: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(original)
     async def fetch_async(self: Any, *args: Any, **kwargs: Any) -> Any:
-        _dates_as_text(self)
         if _passes_through(self):
             return await original(self, *args, **kwargs)
         call = _Call(self, args, kwargs)

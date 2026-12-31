@@ -206,13 +206,33 @@ class TestSources:
             define_source=lambda self, params: built(params),
             define_transformations=lambda self, records, params: [lookup],
         )
-        row = {"since": SENT, "is": "str", "body": {"from": [SENT]}}
-        assert run_pipeline("day_own_source", params={"day": SENT}).sent == [row, row]
+        body = {"from": [SENT]}
+        main = {"since": SENT, "is": "str", "body": body}
+        # In a step nothing rebuilds it: what it keeps beside its config is the date it was given.
+        in_step = {"since": DAY, "is": "ParamDate", "body": body}
+        assert run_pipeline("day_own_source", params={"day": SENT}).sent == [main, in_step]
 
         source = built(made.resolve({"day": SENT}).params)
         wire = json.loads(json.dumps(SourceFactory.serialize(source)))
         rebuilt = SourceFactory.from_descriptor(wire)
-        assert run_job_records(rebuilt, made, {"day": SENT})[1] == [row, row]
+        assert run_job_records(rebuilt, made, {"day": SENT})[1] == [main, in_step]
+
+    def test_an_own_source_is_tested_as_a_worker_rebuilds_it(self) -> None:
+        class ReadsText(OwnSource):
+            def __init__(self, since: Any, body: Any) -> None:
+                super().__init__(since, body)
+                self.since = date.fromisoformat(since) if isinstance(since, str) else since
+                self.body = body
+
+            def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> List[Any]:
+                return [{"year": self.since.year, "body": json.dumps(self.body)}]
+
+        def source(self: Any, params: Any) -> BaseSource:
+            return ReadsText(params["day"], {"from": params["day"]})
+
+        pipeline("day_reads_text", define_source=source)
+        (row,) = run_pipeline("day_reads_text", params={"day": SENT}).sent
+        assert row == {"year": 2026, "body": json.dumps({"from": SENT})}
 
     def test_a_sources_own_constructor_gets_the_date(self) -> None:
         class HasRegion(Protocol):

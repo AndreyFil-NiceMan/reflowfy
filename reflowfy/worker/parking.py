@@ -265,11 +265,16 @@ class JobParking(JobStore):
         its steps set aside. False, and logged, when it cannot be saved: the job is then sent
         in one delivery."""
         chunked = park_chunks()
+        params_saved = False
         try:
             plan.runtime_params = without_objects(pipeline, plan.runtime_params)
+            json.dumps(plan.runtime_params)
+            params_saved = True
             value = await asyncio.to_thread(lambda: plan.encode(chunked=chunked))
         except (TypeError, ValueError) as exc:
-            if chunked:
+            # Records that chunks cannot hold are an error; a date a step put in the params is
+            # ordinary, and the job can be sent whole.
+            if chunked and params_saved:
                 raise
             logger.warning(
                 "Not parking the job: its records or runtime params are not JSON (%s)",

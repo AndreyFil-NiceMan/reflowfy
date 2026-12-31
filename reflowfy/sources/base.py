@@ -123,8 +123,8 @@ class BaseSource(ABC):
         Args:
             config: Source-specific configuration
         """
-        # A parameter's date as its text: a worker rebuilds the source from JSON, so it gets
-        # nothing else, and a lookup inside a step must read the same.
+        # A parameter's date as its text: a worker rebuilds the source from JSON, so its
+        # config holds nothing else there, and a test and a step's lookup must see the same.
         self.config: Dict[str, Any] = as_text(config)
 
     @classmethod

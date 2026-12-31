@@ -30,19 +30,21 @@ e2e = [
 none = "no new outcome: a refused run is the 422 there is, and a job with other text fails with an error that names the parameter"
 
 [[cover]]
-what = """A source gets a parameter's date as its text, the same in a test, on a worker and in a lookup
-inside a step; its own constructor gets the date. SQL binds the text. A date the author made
+what = """A source's config holds a parameter's date as its text, the same in a test, on a worker and in a
+lookup inside a step; its own constructor gets the date, and a test runs it as a worker rebuilds it.
+SQL binds the text. A date the author made
 is bound as it is, as before."""
 crosses = "services"
 source = [
     "reflowfy/sources/base.py",
-    "reflowfy/sources/step_fetch.py",
     "reflowfy/sources/sql.py",
+    "reflowfy/testing/runner.py",
     "reflowfy/core/moments.py",
 ]
 unit = [
     "tests/unit/test_date_objects.py::TestSources::test_a_source_gets_its_text_in_a_test_on_a_worker_and_in_a_step",
     "tests/unit/test_date_objects.py::TestSources::test_a_sources_own_constructor_gets_the_date",
+    "tests/unit/test_date_objects.py::TestSources::test_an_own_source_is_tested_as_a_worker_rebuilds_it",
     "tests/unit/test_date_objects.py::TestSources::test_a_query_is_bound_its_text",
     "tests/unit/test_date_objects.py::TestSources::test_a_query_of_the_authors_own_is_bound_it",
     "tests/unit/test_date_objects.py::TestSources::test_a_date_of_the_authors_own_is_bound_as_it_is",
