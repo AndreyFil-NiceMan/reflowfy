@@ -7,6 +7,7 @@ One question, one place. Read the row you need, not the folder.
 | What can a user do with Reflowfy? | [reference/](reference/README.md): an index, then a small file per area |
 | How does this code work, and what are its traps? | `.claude/rules/`: a file per area, loaded when you open its code |
 | How do I make a change? | [feature-workflow.md](feature-workflow.md) |
+| Which kind of work is this request, and what comes first? | [factory/routes.md](factory/routes.md) |
 | How do I plan a feature? | [factory/planning.md](factory/planning.md); the plans are in [plans/](plans/) |
 | What has the user decided? | [factory/rulings.md](factory/rulings.md) |
 | Which bugs keep coming back? | [factory/known-mistakes.md](factory/known-mistakes.md) |

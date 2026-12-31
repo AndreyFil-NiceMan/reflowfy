@@ -11,6 +11,7 @@ deleting data, editing the gates.
 
 | Date | Ruling |
 |---|---|
+| 2026-12-31 | A new part of how agents work here is tried on past work first, against a bar set before the trial, and dropped if it misses. Tried and dropped: a gate where the author answers for every connected feature (it named the forgotten case in 6 of 12 past changes, bar 8 of 10), and an extra reader for the impact on other features (5 or 6 of 7 known faults, today's reader 6). Kept: the routes (`routes.md`). |
 | 2026-12-27 | No big pull request: work is split into steps, each a small pull request of its own. |
 | 2026-12-26 | A new feature gets a plan that planning agents check first; the user sees the end plan (user story, how it fits what the framework has) before it is built. Anything else starts without approval, as ruled on 2026-12-20. |
 | 2026-12-26 | Gates by lane, a new test must fail on the old code, a reader that looks for bugs, rules kept in their area's file. Only a change that crosses services needs new Docker or distributed tests. |
