@@ -92,7 +92,7 @@ def __getattr__(name: str) -> Any:
     return value
 
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 __all__ = [
     "literal",
