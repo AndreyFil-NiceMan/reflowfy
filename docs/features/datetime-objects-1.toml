@@ -25,10 +25,10 @@ e2e = [
     "tests/e2e/test_date_params.py::test_every_hook_gets_a_declared_date_as_a_date",
     "tests/e2e/test_date_params.py::test_a_wrong_declared_date_starts_no_run",
     "tests/e2e/test_date_params.py::test_reflowfy_test_gives_the_hooks_the_date",
+    "tests/e2e/test_date_params.py::test_a_job_with_text_that_is_no_day_fails_and_names_it",
 ]
 
 [cover.e2e_exempt]
-"reflowfy/core/moments.py:82" = "a job whose params hold text that is no day: only one planned by an older pipeline, before a deploy; unit-tested (test_text_that_is_no_day_fails_the_job_and_names_it)"
 "reflowfy/core/moments.py:98-99" = "replaying a fixture's frozen step runs on the author's machine, no service does it; unit-tested (test_a_date_a_frozen_step_wrote_is_one_for_the_hooks_after_it)"
 "reflowfy/testing/runner.py:211-212" = "replaying a fixture's frozen step runs on the author's machine, no service does it; unit-tested (test_a_date_a_frozen_step_wrote_is_one_for_the_hooks_after_it)"
 
@@ -61,9 +61,6 @@ e2e = [
     "tests/e2e/test_date_params.py::test_every_hook_gets_a_declared_date_as_a_date",
 ]
 
-[cover.e2e_exempt]
-"reflowfy/core/moments.py:51" = "a list with a date in a source's config: one more shape of what the e2e query's params show; unit-tested (test_it_is_written_as_text_wherever_it_is)"
-
 [cover.observability]
 none = "a value's form in a query; nothing is dropped or decided"
 
@@ -86,16 +83,11 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_date_params.py::test_a_job_parked_with_a_date_goes_on_with_it",
+    "tests/e2e/test_date_params.py::test_a_date_that_cannot_be_saved_keeps_the_job_in_one_delivery",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_job_with_a_date_is_still_transformed_per_slice",
 ]
-
-[cover.e2e_exempt]
-"reflowfy/core/moments.py:114" = "an optional date left empty on a parked job; unit-tested (test_a_saved_job_holds_its_text)"
-"reflowfy/core/moments.py:116" = "a step that writes text into a declared date, which the type checker refuses; unit-tested on the real executor (test_a_declared_date_a_step_overwrote_loses_no_records)"
-"reflowfy/execution/job_runner.py:495-496" = "a source's fetch that writes text into a declared date; unit-tested on the real executor (test_a_declared_date_the_sources_fetch_overwrote_loses_no_records)"
-"reflowfy/worker/parking.py:277" = "records JSON cannot hold with REFLOWFY_PARK_CHUNKS, off in the e2e stack, as before this change; unit-tested (test_partial_chunk_save_rolls_back_and_fences_replacement)"
 
 [cover.observability]
 none = "the log line record_rate_park_unavailable is there already, for anything JSON cannot hold; the new test reads it"
@@ -116,9 +108,6 @@ unit = [
     "tests/unit/test_date_objects.py::TestAJob::test_a_wrong_one_stops_the_planning",
 ]
 
-[cover.e2e_exempt]
-"reflowfy/core/moments.py:92" = "a date the pipeline's code puts in job(...) itself; planning is the same code in the unit test (test_a_wrong_one_stops_the_planning)"
-
 [cover.observability]
 none = "a refused start or plan fails with the message there is"
 
@@ -135,7 +124,7 @@ unit = [
 ]
 
 [cover.e2e_exempt]
-"reflowfy/core/abstract_pipeline.py:472" = "a pipeline declared wrongly does not register, so no service runs it; unit-tested (test_by_hand_it_is_text)"
+"reflowfy/core/abstract_pipeline.py:472" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_by_hand_it_is_text)"
 "reflowfy/core/abstract_pipeline.py:797" = "a pipeline declared wrongly does not register, so no service runs it; unit-tested (test_a_wrong_one_says_what_to_write)"
 "reflowfy/core/abstract_pipeline.py:854" = "a pipeline declared wrongly does not register, so no service runs it; unit-tested (test_a_wrong_one_says_what_to_write)"
 "reflowfy/core/abstract_pipeline.py:856" = "a pipeline declared wrongly does not register, so no service runs it; unit-tested (test_a_wrong_one_says_what_to_write)"

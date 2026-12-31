@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from reflowfy.cli.main import app
 from tests.e2e.polling import POLL_INTERVAL
+from tests.e2e.test_round2_fixes import _log_line
 
 API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
 MOCK_HTTP_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091")
@@ -114,29 +115,68 @@ def test_every_hook_gets_a_declared_date_as_a_date(api: httpx.Client) -> None:
     assert stored["day"] == "2026-12-27"
 
 
-@pytest.mark.parametrize(("whole", "sent_for"), [(False, "27122026"), (True, "26122026")])
-def test_a_job_parked_with_a_date_goes_on_with_it(
-    api: httpx.Client, whole: bool, sent_for: str
-) -> None:
-    run = uuid.uuid4().hex[:8]
-    sent = {"day": "2026-12-27", "run": run, "whole": str(whole).lower()}
-    execution_id = _started(api, PARKED, sent)
-
+def _ended(api: httpx.Client, execution_id: str) -> Dict[str, Any]:
+    """The run's only job, once the run has ended."""
     deadline = time.monotonic() + MAX_WAIT
     stats: Dict[str, Any] = {}
     while stats.get("state") not in ("completed", "failed") and time.monotonic() < deadline:
         stats = api.get(f"/executions/{execution_id}/stats").json()
         time.sleep(POLL_INTERVAL)
-    assert stats["state"] == "completed", stats
-    # Each delivery built its address from the date; the second read it back from the job's row.
-    items = httpx.get(f"{MOCK_HTTP_URL}/items/{run}-{sent_for}", timeout=10.0).json()["received"]
-    assert sorted(int(item["item_id"]) for item in items) == list(range(1, 16))
     (job,) = api.get(f"/executions/{execution_id}/jobs").json()
-    assert job["stats"]["record_rate_parks"] == 1, job["stats"]
-    assert bool(job["stats"].get("transformed_per_slice")) is not whole
-    # The run its end hook started with the date itself.
-    children = api.get("/executions", params={"pipeline": OBJECTS, "limit": 200}).json()
-    assert execution_id in [child.get("parent_execution_id") for child in children]
+    return {**job, "run_state": stats["state"]}
+
+
+def _received(run: str, day: str) -> List[int]:
+    items = httpx.get(f"{MOCK_HTTP_URL}/items/{run}-{day}", timeout=10.0).json()["received"]
+    return sorted(int(item["item_id"]) for item in items)
+
+
+@pytest.mark.parametrize(
+    ("how", "sent_for", "sliced"),
+    [("slices", "2026-12-27", True), ("whole", "2026-12-26", False), ("job", "2026-01-01", True)],
+)
+def test_a_job_parked_with_a_date_goes_on_with_it(
+    api: httpx.Client, how: str, sent_for: str, sliced: bool
+) -> None:
+    run = uuid.uuid4().hex[:8]
+    execution_id = _started(api, PARKED, {"day": "2026-12-27", "run": run, "how": how})
+
+    ended = _ended(api, execution_id)
+    assert ended["run_state"] == "completed", ended
+    # Each delivery built its address from the date; the second read it back from the job's row.
+    assert _received(run, sent_for) == list(range(1, 16))
+    assert ended["stats"]["record_rate_parks"] == 1, ended["stats"]
+    assert bool(ended["stats"].get("transformed_per_slice")) is sliced
+    # The run its end hook started with the date itself, after this one was saved as completed.
+    parents: List[Any] = []
+    deadline = time.monotonic() + MAX_WAIT
+    while execution_id not in parents and time.monotonic() < deadline:
+        children = api.get("/executions", params={"pipeline": OBJECTS, "limit": 200}).json()
+        parents = [child.get("parent_execution_id") for child in children]
+        time.sleep(POLL_INTERVAL)
+    assert execution_id in parents
+
+
+@pytest.mark.parametrize("how", ["text", "key", "fetch"])
+def test_a_date_that_cannot_be_saved_keeps_the_job_in_one_delivery(
+    api: httpx.Client, how: str
+) -> None:
+    """The step or the source put text in the declared date, or a date under an own key."""
+    run = uuid.uuid4().hex[:8]
+    execution_id = _started(api, PARKED, {"day": "2026-12-27", "run": run, "how": how})
+
+    ended = _ended(api, execution_id)
+    assert ended["run_state"] == "completed", ended
+    assert _received(run, "2026-12-27") == list(range(1, 16))
+    assert not ended["stats"].get("record_rate_parks"), ended["stats"]
+    assert _log_line("record_rate_park_unavailable", execution_id)["log.level"] == "warning"
+
+
+def test_a_job_with_text_that_is_no_day_fails_and_names_it(api: httpx.Client) -> None:
+    sent = {"day": "2026-12-27", "run": uuid.uuid4().hex[:8], "how": "job_text"}
+    ended = _ended(api, _started(api, PARKED, sent))
+    assert ended["run_state"] == "failed", ended
+    assert "Parameter 'day' must be a date as YYYY-MM-DD" in ended["error_message"]
 
 
 def test_reflowfy_test_gives_the_hooks_the_date(check_postgres: Any) -> None:

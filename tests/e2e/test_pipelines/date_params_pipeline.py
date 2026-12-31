@@ -7,17 +7,19 @@
 
 import os
 from datetime import date, timedelta
-from typing import Any, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
+    BaseSource,
     ExecutionSummary,
     Param,
     RuntimeParams,
     api_destination,
+    job,
     run_pipeline,
     sql_source,
     transformation,
@@ -161,38 +163,70 @@ class E2EDateObjects(AbstractPipeline[DayObjectParams]):
 
 class ParkedDateParams(RuntimeParams, total=False):
     day: Required[date]
+    until: date  # never sent: a parked job without it
     run: Required[str]
-    whole: bool
+    how: Annotated[str, Param("What the pipeline does with the day", default="slices")]
 
 
-@transformation("e2e_days_before")
-def days_before(records: List[Any], runtime_params: ParkedDateParams) -> List[Any]:
-    """The same for all records at once: the job is parked transformed."""
-    runtime_params["day"] -= timedelta(days=1)
-    return [{"id": record["data"]["id"]} for record in records]
+class FifteenRecords(BaseSource):
+    """An own source with a date in a list of its config; ``how="fetch"`` writes the day as text."""
+
+    def __init__(self, days: List[Any], how: str) -> None:
+        super().__init__({"days": days, "how": how})
+
+    def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> List[Any]:
+        assert self.config["days"] == [str(runtime_params["day"])] or self.config["how"] == "job"
+        if self.config["how"] == "fetch":
+            runtime_params["day"] = str(runtime_params["day"])
+        return [{"id": number} for number in range(1, 16)]
+
+    def health_check(self) -> bool:
+        return True
+
+
+@transformation("e2e_batch_with_a_day")
+def batch_with_a_day(records: List[Any], runtime_params: Any) -> List[Any]:
+    """For all records at once: a job that can be parked is parked transformed."""
+    day, how = runtime_params["day"], runtime_params["how"]
+    if how == "whole":
+        runtime_params["day"] = day - timedelta(days=1)
+    elif how == "text":
+        runtime_params["day"] = str(day)
+    elif how == "key":
+        runtime_params["seen"] = day
+    return records
 
 
 @transformation("e2e_each_day_before", per_record=True)
 def each_day_before(record: Any, runtime_params: ParkedDateParams) -> Any:
-    return {"id": record["data"]["id"], "before": str(runtime_params["day"] - timedelta(days=1))}
+    return {**record, "before": str(runtime_params["day"] - timedelta(days=1))}
+
+
+@transformation("e2e_each_id", per_record=True)
+def each_id(record: Any, runtime_params: ParkedDateParams) -> Any:
+    return {"id": record["id"]}
 
 
 class E2EParkedDate(AbstractPipeline[ParkedDateParams]):
     name = "e2e_parked_date"
     record_rate_limit = 60
 
-    def define_source(self, runtime_params: ParkedDateParams) -> Any:
-        return e2e_mock(count=15, batch_size=15)
+    def define_jobs(self, runtime_params: ParkedDateParams) -> Any:
+        how = runtime_params["how"]
+        own: Dict[str, Any] = {"job": date(2026, 1, 1), "job_text": "27/12/2026"}
+        source = FifteenRecords([runtime_params["day"]], how)
+        yield job(source, **({"day": own[how]} if how in own else {}))
 
     def define_transformations(
         self, records: List[Any], runtime_params: ParkedDateParams
     ) -> List[Any]:
-        return [days_before if runtime_params.get("whole") else each_day_before]
+        steps = {"slices": each_day_before, "job": each_day_before, "fetch": each_id}
+        return [steps.get(runtime_params["how"], batch_with_a_day)]
 
     def define_destination(self, records: List[Any], runtime_params: ParkedDateParams) -> Any:
         base, run = MOCK_HTTP_URL.removesuffix("/webhook"), runtime_params["run"]
         return api_destination(
-            url=f"{base}/items/{run}-{runtime_params['day']:%d%m%Y}/{{id}}",
+            url=f"{base}/items/{run}-{runtime_params['day']}/{{id}}",
             method="PUT",
             auth_type="bearer",
             auth_token="test-webhook-token",
