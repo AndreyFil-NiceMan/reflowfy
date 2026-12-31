@@ -7,12 +7,22 @@ helpers as ``test_record_rate_parking.py``: slices of 5 records.
 """
 
 import json
+from datetime import date, timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
+from typing_extensions import Required
 
-from reflowfy import SkipJob, SkipRecord, elastic_source, mock_source, transformation
+from reflowfy import (
+    RuntimeParams,
+    SkipJob,
+    SkipRecord,
+    elastic_source,
+    mock_source,
+    transformation,
+)
+from reflowfy.core.abstract_pipeline import params_from_typeddict
 from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.delivery import report_sent
 from reflowfy.core.registry import pipeline_registry
@@ -316,12 +326,13 @@ async def test_a_plan_that_cannot_be_saved_sends_nothing(db, db_file, monkeypatc
     out = _Sent()
     _use(monkeypatch, out, [enlarge])
 
-    async def refuse(*_: Any) -> bool:
+    async def refuse(*_: Any, **__: Any) -> bool:
         return False
 
     monkeypatch.setattr(WorkerExecutor, "_save_park_plan", refuse)
     assert await _run(db_file, _payload()) is False
     assert (_job(db).state, out.sent) == ("failed", [])
+    assert "without saving the records it has left" in _job(db).error_message
 
 
 async def test_a_lifted_limit_transforms_and_sends_the_rest(db, db_file, monkeypatch):
@@ -1004,3 +1015,113 @@ async def test_a_destination_asked_for_the_whole_job_has_the_params(db, db_file,
     assert _ids(out.sent) == list(range(12))
     assert {once for _, _, once in asked} == {"there"}
     assert 12 in [count for count, _, _ in asked]
+
+
+class _DayParams(RuntimeParams, total=False):
+    day: Required[date]
+
+
+@pytest.mark.parametrize("per_slice", [True, False])
+async def test_a_parked_job_goes_on_with_the_date_it_had(db, db_file, monkeypatch, per_slice):
+    days: List[Any] = []
+
+    @transformation("slice_day", per_record=True)
+    def note(record: Any, params: Any) -> Any:
+        days.append(params["day"] - timedelta(days=1))
+        return record
+
+    def define_destination(records: Any, params: Any) -> Any:
+        days.append(params["day"] - timedelta(days=1))
+        return out
+
+    out = _Sent()
+    parameters = params_from_typeddict(_DayParams)
+    _use(
+        monkeypatch,
+        out,
+        [note],
+        transform_per_slice=None if per_slice else False,
+        get_all_parameters=lambda: parameters,
+    )
+    monkeypatch.setattr(pipeline_registry.get(PIPE), "define_destination", define_destination)
+    payload = _payload()
+    payload["metadata"]["runtime_params"] = {"day": "2026-12-27"}
+
+    assert await _run(db_file, payload) is True
+    job = _job(db)
+    assert (job.state, job.parked_records["runtime_params"]["day"]) == ("pending", "2026-12-27")
+    assert ("source_records" in job.parked_records) is per_slice
+    job = await _finish(db, db_file, payload)
+    assert job.state == "completed" and _ids(out.sent) == list(range(12))
+    assert len(days) == 12 + 3 and set(days) == {date(2026, 12, 26)}
+
+
+async def test_a_date_a_step_put_elsewhere_keeps_the_job_in_one_delivery(
+    db, db_file, monkeypatch, caplog
+):
+    @transformation("slice_cutoff")
+    def cutoff(records: Any, params: Any) -> Any:
+        params["cutoff"] = params["day"] - timedelta(days=1)
+        return records
+
+    out = _Sent()
+    parameters = params_from_typeddict(_DayParams)
+    _use(monkeypatch, out, [cutoff], get_all_parameters=lambda: parameters)
+    payload = _payload()
+    payload["metadata"]["runtime_params"] = {"day": "2026-12-27"}
+
+    # Saved, it would come back as text under a key nothing declares.
+    assert await _run(db_file, payload) is True
+    assert _job(db).state == "completed" and _ids(out.sent) == list(range(12))
+    (told,) = _events(caplog, "record_rate_park_unavailable")
+    assert told.reason == "not_json"
+
+
+@pytest.mark.parametrize("chunks", ["", "1"])
+@pytest.mark.parametrize(
+    ("written", "parks"),
+    [(lambda day: f"{day:%d/%m/%Y}", False), (lambda day: date(2026, 1, 1), True)],
+)
+async def test_a_declared_date_a_step_overwrote_loses_no_records(
+    db, db_file, monkeypatch, caplog, written, parks, chunks
+):
+    @transformation("slice_overwrite")
+    def overwrite(records: Any, params: Any) -> Any:
+        params["day"] = written(params["day"])
+        return records
+
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", chunks)
+    out = _Sent()
+    parameters = params_from_typeddict(_DayParams)
+    _use(monkeypatch, out, [overwrite], get_all_parameters=lambda: parameters)
+    payload = _payload()
+    payload["metadata"]["runtime_params"] = {"day": "2026-12-27"}
+
+    assert await _run(db_file, payload) is True
+    assert (_job(db).state == "pending") is parks
+    # Text would be refused by the next delivery, after the first had sent its records.
+    assert len(_events(caplog, "record_rate_park_unavailable")) == (not parks)
+    if parks:
+        await _finish(db, db_file, payload)
+    assert _job(db).state == "completed" and _ids(out.sent) == list(range(12))
+
+
+async def test_a_declared_date_the_sources_fetch_overwrote_loses_no_records(
+    db, db_file, monkeypatch, caplog
+):
+    fetch = StaticSource.fetch
+
+    def writes(self: Any, runtime_params: Any, limit: Any = None) -> Any:
+        runtime_params["day"] = str(runtime_params["day"])
+        return fetch(self, runtime_params, limit)
+
+    monkeypatch.setattr(StaticSource, "fetch", writes)
+    out = _Sent()
+    parameters = params_from_typeddict(_DayParams)
+    _use(monkeypatch, out, [enlarge], get_all_parameters=lambda: parameters)
+    payload = _payload()
+    payload["metadata"]["runtime_params"] = {"day": "2026-12-27"}
+
+    assert await _run(db_file, payload) is True
+    assert _job(db).state == "completed" and _ids(out.sent) == list(range(12))
+    assert len(_events(caplog, "record_rate_park_unavailable")) == 1

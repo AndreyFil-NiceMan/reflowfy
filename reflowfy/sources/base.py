@@ -30,6 +30,7 @@ from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import redact_config
 from reflowfy.core.literal import has_template, literal
+from reflowfy.core.moments import as_text
 from reflowfy.core.types import Records
 from reflowfy.sources.step_fetch import in_fetch_thread, shared_client, wrap_source_class
 
@@ -122,7 +123,9 @@ class BaseSource(ABC):
         Args:
             config: Source-specific configuration
         """
-        self.config = config
+        # A parameter's date as its text: a worker rebuilds the source from JSON, so its
+        # config holds nothing else there, and a test and a step's lookup must see the same.
+        self.config: Dict[str, Any] = as_text(config)
 
     @classmethod
     def from_config(cls: "type[_S]", config: Dict[str, Any]) -> _S:
@@ -336,7 +339,11 @@ class ConnectedSource(BaseSource, Generic[_C]):
 
     def __init__(self, config: Dict[str, Any]):
         self._checked_config(
-            {k: v for k, v in config.items() if not (isinstance(v, str) and has_template(v))}
+            {
+                k: v
+                for k, v in as_text(config).items()
+                if not (isinstance(v, str) and has_template(v))
+            }
         )
         super().__init__(config)
         self._client: Optional[_C] = None

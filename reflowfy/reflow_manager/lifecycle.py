@@ -41,7 +41,7 @@ from sqlalchemy.orm import Session
 
 from reflowfy.core.abstract_pipeline import END_HOOKS, overrides
 from reflowfy.core.literal import literal_params
-from reflowfy.core.moments import plain_moments
+from reflowfy.core.moments import plain_moments, sent_params
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.pipeline_starts import PipelineStartError, check_rate_limit, max_depth
 from reflowfy.core.runtime_params import RECORDS_PARAM
@@ -575,7 +575,7 @@ def run_pipeline(
             declared by it, ``rate_limit`` is negative, or the chain would pass
             ``PIPELINE_START_MAX_DEPTH`` (``PipelineStartError``).
     """
-    runtime_params: Dict[str, Any] = dict(params or {})
+    runtime_params: Dict[str, Any] = sent_params(params or {})
     pipeline = check_runnable(pipeline_name, runtime_params)
     # Code, not a request from outside (/run only warns): a typo would run on defaults.
     undeclared = pipeline.undeclared_params(runtime_params)

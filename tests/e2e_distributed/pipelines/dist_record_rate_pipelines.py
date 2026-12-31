@@ -9,6 +9,7 @@ dist_record_rate    ``total`` generated records in jobs of ``per_job``, every re
 Copy into a project with ``sync_pipelines.sh`` like the other ``dist_*.py`` files.
 """
 
+from datetime import date, timedelta
 from typing import Any, Iterator
 
 from typing_extensions import Annotated, NotRequired, Required
@@ -39,6 +40,7 @@ class DistRecordRateParams(RuntimeParams, total=False):
     total: Annotated[NotRequired[int], Param("Records to generate", default=240)]
     per_job: Annotated[NotRequired[int], Param("Records per job", default=20)]
     pad: Annotated[NotRequired[int], Param("Extra characters in every record", default=0)]
+    day: date
     grow: Annotated[
         NotRequired[int], Param("Characters a per-record transformation adds", default=0)
     ]
@@ -46,7 +48,10 @@ class DistRecordRateParams(RuntimeParams, total=False):
 
 @transformation("dist_record_rate_grow", per_record=True)
 def dist_record_rate_grow(record: Record, runtime_params: DistRecordRateParams) -> Record:
-    return {**record, "body": "x" * runtime_params.get("grow", 0)}
+    grown = {**record, "body": "x" * runtime_params.get("grow", 0)}
+    if "day" in runtime_params:  # a date in every slice, not the text the job's row keeps
+        grown["before"] = str(runtime_params["day"] - timedelta(days=1))
+    return grown
 
 
 @transformation("dist_record_rate_pass")

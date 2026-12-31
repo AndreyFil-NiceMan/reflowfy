@@ -1,11 +1,121 @@
-"""A moment on a pipeline's own clock: ``Param(format="datetime", timezone=, text_format=)``."""
+"""Dates and times in runtime params: ``day: date`` as an object in the hooks and as text
+everywhere else, and a moment on a pipeline's own clock
+(``Param(format="datetime", timezone=, text_format=)``)."""
 
+import operator
 import re
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+import sqlite3
+from datetime import date, datetime
+from typing import Any, Dict, List, Optional, cast
 from zoneinfo import ZoneInfo
 
 from reflowfy.core.literal import literal
+
+
+class ParamDate(date):
+    """The value of a ``day: date`` parameter, as the hooks get it. A ``date`` in every way;
+    the class tells it from a date the author made, since only a parameter's is sent as text
+    to databases and sources. What is computed from it (``day - timedelta(days=1)``) is one too.
+    """
+
+    # Without an own __dict__: to_json_safe would write that ({}), not the day.
+    __slots__ = ()
+
+
+# sqlite3 looks up how to bind a value by its exact type, so it refused this one.
+sqlite3.register_adapter(ParamDate, ParamDate.isoformat)
+
+
+#: Exact types that hold no date: skipped without a call, since every job's records pass here.
+_NO_DATE = frozenset({str, int, float, bool, type(None)})
+
+
+def as_text(value: Any) -> Any:
+    """``value`` with each parameter's date in it, also inside dicts, lists and tuples, as the
+    text a job message holds. The same object when it holds none."""
+    if isinstance(value, ParamDate):
+        return value.isoformat()
+    if isinstance(value, dict):
+        fields = cast(Dict[Any, Any], value)
+        changed = {
+            k: new
+            for k, v in fields.items()
+            if type(v) not in _NO_DATE and (new := as_text(v)) is not v
+        }
+        return {**fields, **changed} if changed else fields
+    if type(value) in (list, tuple):
+        items = cast(List[Any], value)
+        written = [item if type(item) in _NO_DATE else as_text(item) for item in items]
+        if all(map(operator.is_, written, items)):
+            return items
+        return type(items)(written)
+    return value
+
+
+def sent_params(params: Dict[str, Any]) -> Dict[str, Any]:
+    """Params one pipeline gives another, with a date as text: they travel as JSON."""
+    return {
+        k: v.isoformat() if isinstance(v, date) and not isinstance(v, datetime) else v
+        for k, v in params.items()
+    }
+
+
+def object_params(pipeline: Any) -> List[Any]:
+    """The parameters of ``pipeline`` that its hooks get as objects."""
+    declare: Any = getattr(pipeline, "get_all_parameters", None)
+    declared: Any = declare() if declare else ()
+    return [param for param in declared if param.as_object]
+
+
+def with_objects(pipeline: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """A job's params with the text of each declared date as the object its hooks get.
+
+    Raises:
+        ValueError: one is no date: the job was planned while the parameter was declared
+            another way, or a hook wrote something else there.
+    """
+    read = dict(params)
+    for param in object_params(pipeline):
+        if read.get(param.name) is not None:
+            wrong = param.validate(read[param.name])
+            if wrong:
+                raise ValueError(wrong)
+            read[param.name] = param.for_hooks(read[param.name])
+    return read
+
+
+def check_own_dates(pipeline: Any, params: Dict[str, Any]) -> None:
+    """``ValueError`` when the pipeline's code put a wrong date object in a declared parameter
+    (``job(rows, day=datetime.now())``): at planning, not in each of its jobs. Called for
+    every job, so it looks at the declaration only when there is such an object."""
+    if any(isinstance(v, date) and not isinstance(v, ParamDate) for v in params.values()):
+        with_objects(pipeline, params)
+
+
+def read_back(pipeline: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """What a frozen step wrote to the params, read from its fixture: :func:`with_objects`
+    without the check, since the step may have written anything."""
+    declared = {param.name: param for param in object_params(pipeline)}
+    return {k: declared[k].for_hooks(v) if k in declared else v for k, v in params.items()}
+
+
+def without_objects(pipeline: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """The reverse of :func:`with_objects`, for params saved in a job's row. Only declared
+    keys: a date under another one would not come back as a date.
+
+    Raises:
+        ValueError: a step put something else in a declared date (its text, a ``datetime``):
+            it would not come back the same.
+    """
+    saved = dict(params)
+    for param in object_params(pipeline):
+        value = saved.get(param.name)
+        if value is None:
+            continue
+        if not isinstance(value, date) or isinstance(value, datetime):
+            raise ValueError(f"'{param.name}' is declared a date and holds {type(value).__name__}")
+        saved[param.name] = value.isoformat()
+    return saved
 
 
 def zone_named(name: Any) -> Optional[ZoneInfo]:

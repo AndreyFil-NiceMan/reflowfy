@@ -1,0 +1,134 @@
+feature = "A parameter annotated date: every hook gets a date, everything else its text"
+plan = "docs/plans/datetime-objects.md"
+step = 1
+
+[[cover]]
+what = """On every way in (planning, the testing kit, a replayed fixture, reflowfy test, a job read by a
+worker, a default) each hook gets a date, also when it is applied twice. A wrong day starts no run."""
+crosses = "services"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/moments.py",
+    "reflowfy/core/runtime_params.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/testing/runner.py",
+]
+unit = [
+    "tests/unit/test_date_objects.py::TestEveryWayIn::test_every_hook_gets_the_date",
+    "tests/unit/test_date_objects.py::TestEveryWayIn::test_a_date_a_frozen_step_wrote_is_one_for_the_hooks_after_it",
+    "tests/unit/test_date_objects.py::TestEveryWayIn::test_a_default_is_text_and_reaches_the_hooks_as_a_date",
+    "tests/unit/test_date_objects.py::TestTheValue::test_what_is_computed_from_it_is_one_too",
+    "tests/unit/test_date_objects.py::TestADeclaration::test_a_wrong_day_starts_no_run",
+    "tests/unit/test_date_objects.py::TestAJob::test_text_that_is_no_day_fails_the_job_and_names_it",
+]
+e2e = [
+    "tests/e2e/test_date_params.py::test_every_hook_gets_a_declared_date_as_a_date",
+    "tests/e2e/test_date_params.py::test_a_wrong_declared_date_starts_no_run",
+    "tests/e2e/test_date_params.py::test_reflowfy_test_gives_the_hooks_the_date",
+    "tests/e2e/test_date_params.py::test_a_job_with_text_that_is_no_day_fails_and_names_it",
+]
+
+[cover.e2e_exempt]
+"reflowfy/core/moments.py:98-99" = "replaying a fixture's frozen step runs on the author's machine, no service does it; unit-tested (test_a_date_a_frozen_step_wrote_is_one_for_the_hooks_after_it)"
+"reflowfy/testing/runner.py:211-212" = "replaying a fixture's frozen step runs on the author's machine, no service does it; unit-tested (test_a_date_a_frozen_step_wrote_is_one_for_the_hooks_after_it)"
+
+[cover.observability]
+none = "no new outcome: a refused run is the 422 there is, and a job with other text fails with an error that names the parameter"
+
+[[cover]]
+what = """A source's config holds a parameter's date as its text, the same in a test, on a worker and in a
+lookup inside a step; its own constructor gets the date, and a test runs it as a worker rebuilds it.
+SQL binds the text. A date the author made
+is bound as it is, as before."""
+crosses = "services"
+source = [
+    "reflowfy/sources/base.py",
+    "reflowfy/sources/sql.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/core/moments.py",
+]
+unit = [
+    "tests/unit/test_date_objects.py::TestSources::test_a_source_gets_its_text_in_a_test_on_a_worker_and_in_a_step",
+    "tests/unit/test_date_objects.py::TestSources::test_a_sources_own_constructor_gets_the_date",
+    "tests/unit/test_date_objects.py::TestSources::test_an_own_source_is_tested_as_a_worker_rebuilds_it",
+    "tests/unit/test_date_objects.py::TestSources::test_a_query_is_bound_its_text",
+    "tests/unit/test_date_objects.py::TestSources::test_a_query_of_the_authors_own_is_bound_it",
+    "tests/unit/test_date_objects.py::TestSources::test_a_date_of_the_authors_own_is_bound_as_it_is",
+    "tests/unit/test_date_objects.py::TestSources::test_a_planned_record_holds_its_text",
+    "tests/unit/test_date_objects.py::TestTheValue::test_it_is_written_as_text_wherever_it_is",
+]
+e2e = [
+    "tests/e2e/test_date_params.py::test_every_hook_gets_a_declared_date_as_a_date",
+]
+
+[cover.observability]
+none = "a value's form in a query; nothing is dropped or decided"
+
+[[cover]]
+what = """A job its record rate limit parks goes on with the date, and is still transformed slice by
+slice. A date a step put under a key nothing declares, or other text it put in a declared one, keeps the job in
+one delivery, and the log says so."""
+crosses = "workers"
+source = [
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/parking.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/core/moments.py",
+]
+unit = [
+    "tests/unit/test_transform_per_slice.py::test_a_parked_job_goes_on_with_the_date_it_had",
+    "tests/unit/test_transform_per_slice.py::test_a_date_a_step_put_elsewhere_keeps_the_job_in_one_delivery",
+    "tests/unit/test_transform_per_slice.py::test_a_declared_date_a_step_overwrote_loses_no_records",
+    "tests/unit/test_transform_per_slice.py::test_a_declared_date_the_sources_fetch_overwrote_loses_no_records",
+]
+e2e = [
+    "tests/e2e/test_date_params.py::test_a_job_parked_with_a_date_goes_on_with_it",
+    "tests/e2e/test_date_params.py::test_a_date_that_cannot_be_saved_keeps_the_job_in_one_delivery",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_record_rate_parking.py::TestSlicesKeepTheRate::test_a_job_with_a_date_is_still_transformed_per_slice",
+]
+
+[cover.observability]
+none = "the log line record_rate_park_unavailable is there already, for anything JSON cannot hold; the new test reads it"
+
+[[cover]]
+what = """A pipeline that starts another can hand it a date, which travels as text; a date of the wrong
+kind in job(...) stops the planning, not each of its jobs."""
+crosses = "nothing"
+source = [
+    "reflowfy/core/pipeline_starts.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/testing/runner.py",
+]
+unit = [
+    "tests/unit/test_date_objects.py::TestEveryWayIn::test_a_date_given_to_another_pipeline_is_text",
+    "tests/unit/test_date_objects.py::TestAJob::test_a_job_param_is_a_date_too",
+    "tests/unit/test_date_objects.py::TestAJob::test_a_wrong_one_stops_the_planning",
+]
+
+[cover.observability]
+none = "a refused start or plan fails with the message there is"
+
+[[cover]]
+what = "A wrong declaration says what to write, and the type checker knows the hooks get a date"
+crosses = "nothing"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+]
+unit = [
+    "tests/unit/test_date_objects.py::TestADeclaration::test_a_wrong_one_says_what_to_write",
+    "tests/unit/test_date_objects.py::TestADeclaration::test_by_hand_it_is_text",
+    "tests/unit/test_type_contracts.py::test_pass_file_is_clean",
+]
+
+[cover.e2e_exempt]
+"reflowfy/core/abstract_pipeline.py:472" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_by_hand_it_is_text)"
+"reflowfy/core/abstract_pipeline.py:797" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_a_wrong_one_says_what_to_write)"
+"reflowfy/core/abstract_pipeline.py:854" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_a_wrong_one_says_what_to_write)"
+"reflowfy/core/abstract_pipeline.py:856" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_a_wrong_one_says_what_to_write)"
+"reflowfy/core/abstract_pipeline.py:858" = "it makes GET /pipelines list a problem, and the e2e project must list none (tests/e2e/test_core_fixes.py); unit-tested (test_a_wrong_one_says_what_to_write)"
+
+[cover.observability]
+none = "checked while the project loads; its failure is the registration log line there is"

@@ -30,7 +30,7 @@ from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.delivery import acknowledged_scope, delivering, delivery_scope
 from reflowfy.core.registry import PipelineNotFoundError, pipeline_registry
-from reflowfy.core.literal import literal, literal_params, unmark_records
+from reflowfy.core.literal import literal, unmark_records
 from reflowfy.core.retry import count_retries
 from reflowfy.core.runtime_params import PUSHED_RECORDS
 from reflowfy.core.secrets import mask_error_text
@@ -62,6 +62,7 @@ from reflowfy.execution.job_runner import (
     log_job_dropped,
     note_job_dropped,
     places_of,
+    read_params,
     resolve_again_async,
     resume_job_slice_async,
     resume_whole_job_async,
@@ -510,7 +511,7 @@ class WorkerExecutor(JobParking):
         self._log_resumed(plan, stats)
         # Data, not templates: the saved plan is JSON, which does not keep the marks.
         upcoming = await asyncio.to_thread(literal, upcoming)
-        plan.runtime_params.update(literal_params(pipeline, plan.runtime_params))
+        plan.runtime_params.update(read_params(pipeline, plan.runtime_params))
 
         async def all_records() -> List[Any]:
             whole = await self._load_park_plan(job_id)
@@ -629,6 +630,7 @@ class WorkerExecutor(JobParking):
         self,
         job_id: str,
         stats: JobStats,
+        pipeline: Any,
         slices: JobSlices,
         plan: Optional[ParkPlan],
         rate: Optional[float],
@@ -648,7 +650,7 @@ class WorkerExecutor(JobParking):
                 untransformed=True,
                 steps=slices.steps,
             )
-            if not await self._save_park_plan(job_id, stats.claim_token, plan):
+            if not await self._save_park_plan(job_id, stats.claim_token, plan, pipeline=pipeline):
                 raise RuntimeError(
                     "Cannot send part of a job without saving the records it has left"
                 )
@@ -665,6 +667,7 @@ class WorkerExecutor(JobParking):
         execution_id: str,
         job_id: str,
         stats: JobStats,
+        pipeline: Any,
         destination: Any,
         records: List[Any],
         runtime_params: Dict[str, Any],
@@ -707,7 +710,12 @@ class WorkerExecutor(JobParking):
             starts=starts.requests if starts is not None else [],
         )
         if not await self._save_park_plan(
-            job_id, stats.claim_token, saved, execution_id=execution_id, kept=stats.kept
+            job_id,
+            stats.claim_token,
+            saved,
+            pipeline=pipeline,
+            execution_id=execution_id,
+            kept=stats.kept,
         ):
             if remainder:
                 raise RuntimeError(
@@ -1050,7 +1058,7 @@ class WorkerExecutor(JobParking):
             # Too long to send at the run's record rate limit: send a slice, park the rest.
             if slices is not None and slices.active:
                 plan_total = slices.total
-                more = await self._park_untransformed(job_id, stats, slices, plan, rate)
+                more = await self._park_untransformed(job_id, stats, pipeline, slices, plan, rate)
             elif resume is None or plan is None:
                 if rate is None and stats.claim_token and seconds > 0 and transformed_records:
                     rate = await self._record_rate_now(
@@ -1060,6 +1068,7 @@ class WorkerExecutor(JobParking):
                     execution_id,
                     job_id,
                     stats,
+                    pipeline,
                     destination,
                     transformed_records,
                     runtime_params,
