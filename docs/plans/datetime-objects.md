@@ -190,7 +190,7 @@ from the framework's `str`. The check for misspelt settings does not compare nam
 
 1. **Does `timezone` on the pipeline also move its cron schedules?** (a) No, only its parameters, and the docs say so: recommended, a smaller change; someone may still expect `0 6 * * *` to mean 06:00 in Israel. (b) Yes, both: what the name suggests, but it needs its own work in the scheduler, with the hour that is skipped or comes twice, and must be in the same release, since adding it later would move schedules. (c) A name that says what it covers, `params_timezone`: nobody can misread it, and `timezone` stays free for the schedules.
 
-2. **What is `since + timedelta(days=1)` on the two nights the clock changes?** (a) 24 real hours, so 13:00 becomes 12:00 or 14:00 on those nights: recommended, because no records are lost or sent twice when a run is cut into windows. (b) The same time on the clock, as Python does: then `a + (b - a)` is not always `b`, and an hour can be read twice or never on those nights. It cannot be changed after the release.
+2. **What is `since + timedelta(days=1)` on the two nights the clock changes?** (a) 24 real hours, so 13:00 becomes 12:00 or 14:00 on those nights: recommended, because no records are lost or sent twice when a run is cut into windows. (b) The same time on the clock, as Python does: then `a + (b - a)` is not always `b`, and an hour can be read twice or never on those nights. It cannot be changed after the release. **The user chose (a), 2026-12-31.**
 3. **Is the 1.3.5 form still shown in the docs?** (a) In a short part at the end: recommended. (b) Not at all, though it keeps working.
 
 ## What the readers found
