@@ -353,4 +353,6 @@ def test_each_call_logs_a_debug_line_without_the_records() -> None:
     [line] = [r for r in seen if getattr(r, "event", None) == "pipeline_start_requested"]
     assert line.getMessage() == f"Start of {PUSH} requested (1 records)"
     assert getattr(line, "target_pipeline") == PUSH and getattr(line, "start_origin") == "call"
-    assert "secret" not in str(line.__dict__) and "eu" not in str(line.__dict__)
+    # Not the fields that name the file and its folder, where "eu" may well be.
+    said = {k: v for k, v in line.__dict__.items() if k not in ("pathname", "filename", "module")}
+    assert "secret" not in str(said) and "eu" not in str(said)

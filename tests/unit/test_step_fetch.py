@@ -273,14 +273,15 @@ class TestInAStep:
         assert len(events(caplog, "fetch_blocks_event_loop")) == 1
 
     async def test_concurrent_fetch_async_runs_side_by_side(self):
-        class Slow(Counted):
+        together = threading.Barrier(20)
+
+        class Meets(Counted):
             def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Any:
-                time.sleep(0.05)
+                together.wait(30)  # passes only once all 20 are in here; else it raises
                 return [1]
 
-        started = time.monotonic()
-        await asyncio.gather(*(Slow().fetch_async({}) for _ in range(20)))
-        assert time.monotonic() - started < 0.5  # one after another: 1 s
+        fetched = await asyncio.gather(*(Meets().fetch_async({}) for _ in range(20)))
+        assert fetched == [[1]] * 20
 
     async def test_sources_that_read_sources_do_not_run_out_of_threads(self):
         class Inner(AsyncSource):

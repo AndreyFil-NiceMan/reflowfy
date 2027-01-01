@@ -8,6 +8,7 @@ worker: stats, logs, the metric, and a job that stops when its execution ends mi
 import asyncio
 import json
 import logging
+from functools import partial
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
@@ -1499,6 +1500,8 @@ async def test_a_workers_jobs_of_one_run_share_a_lease_and_give_back_the_rest(
         return counted
 
     monkeypatch.setattr(executor_mod, "database_take", counting_take)
+    # The second job comes while the first one's tokens are still kept, on any machine.
+    monkeypatch.setattr(executor_mod, "HeldTokens", partial(HeldTokens, hold_seconds=60.0))
     executor = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
     try:
         assert await executor.execute_job(_payload(6000.0)) is True

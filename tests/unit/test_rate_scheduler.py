@@ -191,20 +191,27 @@ async def test_http_refill_validates_claim_and_follows_lifts_and_cancellation(
         assert budget.refills == 2
 
 
-async def test_fifo_refills_release_connections_and_check_ownership_again(sessions):
+async def test_fifo_refills_release_connections_and_check_ownership_again(sessions, monkeypatch):
     scheduler = RateScheduler(sessions)
     with sessions() as db:
         running(db)
         db.query(RateLimitState).update({"tokens": 0, "last_update": datetime(2099, 1, 1)})
         db.commit()
-    task = asyncio.create_task(scheduler.refill(request_for(want=1)))
-    await asyncio.sleep(0.03)
-    with sessions() as db:
-        db.get(Job, "a").claimed_by = "different"
-        db.commit()
+    real_take, granted = scheduler._take, []
+
+    def take_then_lose_the_job(request):
+        """The bucket is empty, and another worker takes the job before the second ask."""
+        budget = real_take(request)
+        granted.append(budget and budget.count)
+        with sessions() as db:
+            db.get(Job, "a").claimed_by = "different"
+            db.commit()
+        return budget
+
+    monkeypatch.setattr(scheduler, "_take", take_then_lose_the_job)
     with pytest.raises(HTTPException) as exc:
-        await task
-    assert exc.value.status_code == 409
+        await scheduler.refill(request_for(want=1))
+    assert exc.value.status_code == 409 and granted == [0, None]
 
 
 async def test_partial_payment_from_an_old_revision_is_discarded():

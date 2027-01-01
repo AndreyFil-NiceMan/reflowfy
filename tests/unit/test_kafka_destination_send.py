@@ -370,12 +370,14 @@ class TestSend:
             await real_send(topic, value, key=key, headers=headers)
             future = asyncio.get_running_loop().create_future()
             acks.append(future)
+            if len(acks) == 50:
+                all_handed_over.set()
             return future
 
+        all_handed_over = asyncio.Event()
         producer.send = held
         task = asyncio.create_task(dest.send([{"i": i} for i in range(50)]))
-        for _ in range(5):
-            await asyncio.sleep(0)
+        await asyncio.wait_for(all_handed_over.wait(), 30)
         assert len(producer.sent) == 50 and not task.done()  # all queued, none acked yet
         for future in acks:
             future.set_result(None)

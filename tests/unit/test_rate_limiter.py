@@ -1,11 +1,13 @@
 """Unit tests for the token-bucket rate limiter (jobs-per-minute semantics)."""
 
 import time
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from reflowfy.reflow_manager import rate_limiter
 from reflowfy.store.models import Base, RateLimitState
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
 
@@ -19,8 +21,11 @@ def db() -> Session:
     session.close()
 
 
-def test_rate_limit_is_jobs_per_minute(db: Session) -> None:
+def test_rate_limit_is_jobs_per_minute(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
     """rate_limit=120 means 120 jobs/minute → 2 tokens/second in the bucket."""
+    clock = [datetime(2027, 1, 1)]
+    monkeypatch.setattr(rate_limiter, "bucket_now", lambda _db: clock[0])
+    monkeypatch.setattr(rate_limiter, "locked_now", lambda _found: clock[0])
     limiter = RateLimiter(db)
 
     assert limiter.consume_tokens("p", 1, rate_limit=120) is True
@@ -32,7 +37,9 @@ def test_rate_limit_is_jobs_per_minute(db: Session) -> None:
     # takes ~0.5 s. Under the old per-second reading it would be instant.
     assert limiter.consume_tokens("p", 1, rate_limit=120) is False
 
-    time.sleep(0.6)
+    clock[0] += timedelta(seconds=0.4)
+    assert limiter.consume_tokens("p", 1, rate_limit=120) is False
+    clock[0] += timedelta(seconds=0.1)
     assert limiter.consume_tokens("p", 1, rate_limit=120) is True
 
 
