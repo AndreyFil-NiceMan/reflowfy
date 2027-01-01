@@ -10,10 +10,9 @@ import json
 import logging
 import re
 import threading
-import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Iterator, List, Set, Tuple
+from typing import Any, Dict, Iterator, List, Tuple
 from urllib.parse import unquote
 
 import pytest
@@ -26,6 +25,7 @@ from reflowfy.core.record_rate import record_rate_scope
 from reflowfy.core.record_templates import TemplateError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import SecretRef
+from reflowfy.destinations import s3 as s3_module
 from reflowfy.destinations.base import BaseDestination, RequestBudget
 from reflowfy.destinations.decorators import destination
 from reflowfy.destinations.pool import loop_pool_scope
@@ -48,8 +48,8 @@ class FakeS3:
         #: key -> the answers to its first PUTs: (status, S3's error code)
         self.answers: Dict[str, List[Tuple[int, str]]] = {}
         self.head_status = 200
-        #: keys whose PUT takes a while
-        self.slow: Set[str] = set()
+        #: keys whose PUT is answered only once its event is set
+        self.held: Dict[str, threading.Event] = {}
         self.url = ""
         self.lock = threading.Lock()
 
@@ -77,8 +77,8 @@ def s3() -> Iterator[FakeS3]:
         def do_PUT(self) -> None:
             body = self.rfile.read(int(self.headers["Content-Length"]))
             key = unquote(self.path.split("?")[0]).removeprefix("/bkt/")
-            if key in fake.slow:
-                time.sleep(0.3)
+            if key in fake.held:
+                fake.held[key].wait(30)
             with fake.lock:
                 fake.puts.append(key)
                 answers = fake.answers.get(key) or []
@@ -251,10 +251,17 @@ class TestFailures:
         assert told == [0, 1, 2, 3]
 
     async def test_a_failure_lets_the_writes_under_way_finish_and_starts_no_other(
-        self, s3: FakeS3
+        self, s3: FakeS3, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         s3.answers["0"] = [(403, "AccessDenied")]
-        s3.slow = {"1"}
+        refused = s3.held["1"] = threading.Event()
+        real_failure = s3_module._failure
+
+        def failure(*args: Any) -> Any:  # the destination has the refusal: record 1 may end
+            refused.set()
+            return real_failure(*args)
+
+        monkeypatch.setattr(s3_module, "_failure", failure)
         told: List[Any] = []
         dest = make(s3, per_record=True, key="{id}")
         dest.request_budget = RequestBudget(2)

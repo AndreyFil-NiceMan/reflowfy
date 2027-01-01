@@ -280,13 +280,22 @@ def test_plan_lease_claims_heartbeats_and_releases(engine, db, monkeypatch):
     monkeypatch.setattr(runner_mod, "PLAN_HEARTBEAT_SECONDS", 0.05)
     _execution(db, plan_complete=False)
     lease = _PlanLease(engine, "e")
+    renewed = threading.Event()
+    real_renew = lease._renew
 
+    def renew(manager):
+        claimed = lease._claimed
+        real_renew(manager)
+        if claimed:  # not the claim itself
+            renewed.set()
+
+    lease._renew = renew
     lease.start()
     execution = _state(db)
     assert execution.driver_id and execution.driver_id.startswith("plan:")
     first_beat = execution.driver_heartbeat_at
 
-    time.sleep(0.4)
+    assert renewed.wait(30)
     assert _state(db).driver_heartbeat_at > first_beat  # the thread keeps it fresh
 
     lease.stop()

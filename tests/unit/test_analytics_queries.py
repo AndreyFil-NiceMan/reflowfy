@@ -231,13 +231,13 @@ class TestAsking:
         queries, _ = asking([])
 
         def count() -> float:
-            [sample] = [
-                x
+            # None before the first query of this kind in this process.
+            return sum(
+                x.value
                 for metric in metrics.analytics_query_seconds.collect()
                 for x in metric.samples
                 if x.name.endswith("_count") and x.labels == {"query": "pipeline_errors"}
-            ]
-            return float(sample.value)
+            )
 
         before = count()
         with caplog.at_level(logging.DEBUG, logger=queries_module.__name__):
