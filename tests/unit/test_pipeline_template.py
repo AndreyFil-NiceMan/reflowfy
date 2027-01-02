@@ -112,14 +112,15 @@ def test_template_destination_is_the_console(rendered, isolated_registry):
 
 
 def test_template_sends_through_destination(rendered, isolated_registry, monkeypatch):
+    # The sample users are random, and a job whose 10 are all inactive sends nothing. They are
+    # made as the module is imported.
+    monkeypatch.setattr("random.choice", lambda options: options[0])  # active: True
     module = _import(rendered, "rendered_pipeline_template_send")
     pipeline = pipeline_registry.get("simple_test_pipeline")
     assert pipeline is not None
     sink = AsyncMock()
     sink.health_check.return_value = True
     monkeypatch.setattr(module, "console_destination", lambda **kwargs: sink)
-    # mock_source's users are random, and a job whose 10 are all inactive sends nothing.
-    monkeypatch.setattr("random.choice", lambda options: options[0])  # active: True
 
     report = run_single(pipeline, {}, Opts(limit=20, dry_run=False))
 
