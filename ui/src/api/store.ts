@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, TOKEN_KEY, UNKNOWN_OUTCOME, api, dropToken, isConfig, isSignedOut, serverNow, type ApiConfig } from './client'
 import { followEvents, type LiveEvent } from './events'
-import { countsQuery, executionQuery, historyCountsQuery, historyExecutionQuery, type ExecutionFilters } from './executionQuery'
+import { countsQuery, executionQuery, historyCountsQuery, historyExecutionQuery, inOrderOf, MOVING, type ExecutionFilters } from './executionQuery'
 import { byStateOnly, jobCountsQuery, jobsQuery, type JobFilters } from './jobQuery'
 import * as live from './live'
 import type * as A from './schema'
@@ -100,7 +100,7 @@ function inOrder(ask: () => Promise<() => void>, failed: (err: unknown) => void 
 const notRead = (name: keyof typeof failed) => (err: unknown) => void (failed[name] = message(err))
 
 const pollExecutions = inOrder(async () => {
-  const asked = pushes
+  const asked = ++clock
   const rows = await live.read.executions()
   return () => putExecutions(rows, asked)
 }, notRead('executions'))
@@ -109,7 +109,7 @@ function putExecutions(rows: A.ExecutionRow[], asked: number) {
   const prev = new Map(state().executions.map((e) => [e.execution_id, e]))
   const listed = rows.map((r) => {
     const known = prev.get(r.execution_id)
-    return known && pushedSince(r.execution_id, asked) ? known : live.toExecution(r, known, startedBy.schedule, startedBy.dlq, r.execution_id === onScreen)
+    return known && newerThan(r.execution_id, asked) ? known : putRow(r, known, asked)
   })
   const ids = new Set(listed.map((e) => e.execution_id))
   // Not in the answer is not gone: it holds the newest ones, as they were when it was asked for.
@@ -117,7 +117,7 @@ function putExecutions(rows: A.ExecutionRow[], asked: number) {
   const beside = state().executions.filter(
     (e) =>
       !ids.has(e.execution_id) &&
-      (e.execution_id === onScreen || pushedSince(e.execution_id, asked) || (followed.has(e.execution_id) && isOpen(e.state))),
+      (e.execution_id === onScreen || newerThan(e.execution_id, asked) || (followed.has(e.execution_id) && isOpen(e.state))),
   )
   const fired = scheduleFired(rows)
   failed.executions = null
@@ -129,11 +129,26 @@ function putExecutions(rows: A.ExecutionRow[], asked: number) {
 
 // ---- Live updates: GET /events -----------------------------------------------------------------
 
-/** How many events have come, and for each execution the one that last changed it: an answer
- * asked for before an event is older than it, and must not undo it. */
+/** How many events have come: whether anything changed since a list was read. */
 let pushes = 0
-const pushedAt = new Map<string, number>()
-const pushedSince = (id: string, asked: number) => (pushedAt.get(id) ?? 0) > asked
+/** Counts the events and the questions about runs, in the order they came and were asked. */
+let clock = 0
+/** What each execution is shown by: its last row and its last `/stats`, each with the `clock` it was
+ * told or asked for at. An answer asked for before the one shown is older, and must not undo it. */
+const shownBy = new Map<string, { row: A.ExecutionSummary | null; rowAt: number; statsAt: number }>()
+const shownOf = (id: string) => shownBy.get(id) ?? { row: null, rowAt: 0, statsAt: 0 }
+function newerThan(id: string, asked: number): boolean {
+  const { rowAt, statsAt } = shownOf(id)
+  return Math.max(rowAt, statsAt) > asked
+}
+const ofRow = (row: A.ExecutionSummary, prev: Execution | undefined) =>
+  live.toExecution(row, prev, startedBy.schedule, startedBy.dlq, row.execution_id === onScreen)
+
+/** The run as `row` has it, of what was told or asked for at `at`. */
+function putRow(row: A.ExecutionSummary, prev: Execution | undefined, at: number): Execution {
+  shownBy.set(row.execution_id, { ...shownOf(row.execution_id), row, rowAt: at })
+  return ofRow(row, prev)
+}
 
 /** The executions the open stream has told of. Its first event is every one it follows, so an open
  * run it never named has ended while there was no stream. */
@@ -154,28 +169,30 @@ function onEvent(event: LiveEvent) {
   resuming = false
   if (event.name === 'resumed') return
   pushes += 1
-  if (event.name === 'execution') {
-    pushedAt.set(event.data.execution_id, pushes)
-    return applyStats(event.data)
-  }
+  const at = ++clock
+  if (event.name === 'execution') return applyStats(event.data, at)
   toldTo = event.id ?? null
   const fired = scheduleFired(event.data)
   const all = new Map(state().executions.map((e) => [e.execution_id, e]))
   for (const row of event.data) {
-    pushedAt.set(row.execution_id, pushes)
     followed.add(row.execution_id)
-    all.set(row.execution_id, live.toExecution(row, all.get(row.execution_id), startedBy.schedule, startedBy.dlq, row.execution_id === onScreen))
+    all.set(row.execution_id, putRow(row, all.get(row.execution_id), at))
   }
   failed.executions = null
   commit({ executions: [...all.values()].sort(newestFirst), poll_error: pollError() })
   if (fired) void pollCatalog()
 }
 
-/** An execution's `/stats`, onto its row (or as a row of its own: a run older than the list). */
-function applyStats(s: A.ExecutionStats) {
+/** An execution's `/stats` of `at`, onto its row (or as a row of its own: a run older than the list).
+ * Only it has the jobs in flight and the child runs, so one older than the row still counts: under it. */
+function applyStats(s: A.ExecutionStats, at: number) {
   const id = s.execution_id
+  const shown = shownOf(id)
+  if (shown.statsAt > at) return
+  shownBy.set(id, { ...shown, statsAt: at })
   const current = state().executions.find((e) => e.execution_id === id)
-  const next = live.withStats(current ?? live.toExecution(s, undefined, startedBy.schedule, startedBy.dlq), s)
+  const told = live.withStats(current ?? live.toExecution(s, undefined, startedBy.schedule, startedBy.dlq), s)
+  const next = shown.row && shown.rowAt > at ? ofRow(shown.row, told) : told
   commit({ executions: current ? state().executions.map((e) => (e.execution_id === id ? next : e)) : [...state().executions, next] })
 }
 
@@ -705,9 +722,11 @@ export const errorsFor: Demo['errorsFor'] = (e) => demo().errorsFor(e)
 function useErrorRead(e: Execution | undefined, ask: (e: Execution) => Promise<ErrorGroup[]>): { groups: ErrorGroup[] | null; failed: boolean; again: () => void } {
   const liveMode = useStore((s) => s.source === 'live')
   const failed = e?.jobs.failed ?? 0
-  // As many jobs may fail again after a retry, with another error: the run ends anew then.
-  const signal = e ? [failed, e.completed_at, e.idle_periods.length].join() : ''
-  const { now, again } = useRunRead(liveMode && e && failed > 0 ? e.execution_id : null, signal, EVERY_JOB_MS, () => ask(e!))
+  const signal = e ? [failed, triesOf(e)].join() : ''
+  // Fewer failed jobs are a retry's: the groups read before it are of jobs that no longer are.
+  const [seen, setSeen] = useState({ failed, retries: 0 })
+  if (seen.failed !== failed) setSeen({ failed, retries: seen.retries + (failed < seen.failed ? 1 : 0) })
+  const { now, again } = useRunRead(liveMode && e && failed > 0 ? `${e.execution_id} ${seen.retries}` : null, signal, EVERY_JOB_MS, () => ask(e!))
   if (!e || failed === 0) return { groups: [], failed: false, again }
   const groups = liveMode ? (now?.data ?? null) : demo().errorsFor(e)
   return { groups, failed: groups === null && Boolean(now?.error), again }
@@ -811,9 +830,11 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
     [liveMode, all, key, size],
   )
   const answered = fetched?.key === key ? fetched : null
-  // A row on the page is shown as it is now; the page itself is read again within 3 s.
+  // A row on the page is shown as it is now, and so is the order where it goes by what a run changes;
+  // which runs are on the page is read again within 3 s.
   const now = useMemo(() => new Map(all.map((e) => [e.execution_id, e])), [all])
   const rows = mock ? mock.slice(0, size) : (answered?.rows ?? []).map((e) => now.get(e.execution_id) ?? e)
+  if (!mock && MOVING.includes(f.sort)) rows.sort(inOrderOf(f, serverNow()))
   const error = mock ? null : (answered?.error ?? null)
   const next = mock ? (mock.length > size ? mock[size - 1].execution_id : null) : (answered?.next ?? null)
   return {
@@ -938,8 +959,11 @@ function useRunRead<T>(key: string | null, signal: string, gap: number, ask: () 
   return { now, last: read?.data ?? null, again }
 }
 
-/** The run's jobs in each state as one text: another one only when a count is. */
-export const countsOf = (e: Execution) => JOB_STATES.map((s) => e.jobs[s]).join()
+/** When the run ended and how often it was retried: as many jobs may fail again in a retry, each with
+ * another time and error, and the counts are the same then. */
+const triesOf = (e: Execution) => [e.completed_at, e.idle_periods.length].join()
+/** What says that the run's jobs have changed: how many are in each state, and its tries. */
+export const movesOf = (e: Execution) => [...JOB_STATES.map((s) => e.jobs[s]), triesOf(e)].join()
 
 /** A page of a run's jobs with these filters, how many there are, and how many each other choice of a
  * filter would show: derived in the mock, `GET …/jobs` and `…/jobs/counts` when live. */
@@ -947,36 +971,45 @@ export function useJobs(e: Execution | undefined, f: JobFilters, offset: number,
   const liveMode = useStore((s) => s.source === 'live')
   const own = byStateOnly(f)
   const id = liveMode && enabled ? e?.execution_id : undefined
-  // Read again when the counts move, not on every poll.
-  const signal = e ? countsOf(e) : ''
+  // Read again when its jobs changed, not on every poll.
+  const signal = e ? movesOf(e) : ''
   const query = jobsQuery(f, offset, limit)
-  const page = useRunRead(id ? JSON.stringify([id, query]) : null, signal, own && f.sort === 'created_at' ? 0 : EVERY_JOB_MS, () => live.read.jobs(id!, query).then((rows) => rows.map(live.toJob)))
   const counted = jobCountsQuery(f)
-  // Also with no filter: jobs in any state may have an error (a retry that was cancelled), and the
-  // run itself counts only the states.
-  const count = useRunRead(id ? JSON.stringify([id, counted]) : null, signal, EVERY_JOB_MS, () => live.read.jobCounts(id!, counted))
+  const same = JSON.stringify([id, counted])
+  // The run itself counts only its states: how many jobs any other filter leaves is asked with them.
+  const page = useRunRead(id ? JSON.stringify([id, query]) : null, signal, own && f.sort === 'created_at' ? 0 : EVERY_JOB_MS, async () => {
+    const [rows, counts] = await Promise.all([live.read.jobs(id!, query), own ? null : live.read.jobCounts(id!, counted)])
+    return { jobs: rows.map(live.toJob), counts, same }
+  })
+  // Also with no filter: jobs in any state may have an error (a retry that was cancelled).
+  const beside = useRunRead(id && own ? same : null, signal, EVERY_JOB_MS, () => live.read.jobCounts(id!, counted))
   const key = JSON.stringify(f)
   const mock = useMemo(() => (!liveMode && enabled && e ? demo().mockJobs(e, JSON.parse(key) as JobFilters, offset, limit) : null), [liveMode, enabled, e, key, offset, limit])
 
-  const counts = mock?.counts ?? count.now?.data ?? count.last
+  const read = page.now?.data ?? null
+  const counts = mock?.counts ?? (own ? beside.now?.data : read?.counts) ?? page.last?.counts ?? beside.last
   const ofRun = !e ? 0 : f.states.length === 0 ? e.total_jobs : f.states.reduce((n, s) => n + e.jobs[s], 0)
   // Before its /stats is read a run does not know how many of its jobs are in each state.
   const known = own && (f.states.length === 0 || e?.stats_read)
-  const total = known ? ofRun : (mock?.counts.total ?? count.now?.data?.total ?? null)
+  const told = known ? ofRun : own ? (beside.now?.data?.total ?? null) : page.last?.same === same ? (page.last.counts?.total ?? null) : null
+  // The run goes on after the page was read: a page that is not full says itself how many jobs there were.
+  const upTo = offset + (read?.jobs.length ?? 0)
+  const last = read !== null && read.jobs.length < limit && (read.jobs.length > 0 || offset === 0)
+  const total = mock ? mock.counts.total : last ? upTo : told === null ? null : read ? Math.max(told, upTo) : told
   const again = () => {
     page.again()
-    count.again()
+    beside.again()
   }
   const errorTypes = counts?.error_types ?? null
-  const shown = { total, states: own && e?.stats_read ? e.jobs : (counts?.states ?? null), errorTypes, /** The counts could not be read. */ uncounted: !mock && Boolean(count.now?.error), again }
+  const shown = { total, states: own && e?.stats_read ? e.jobs : (counts?.states ?? null), errorTypes, /** The counts could not be read. */ uncounted: !mock && Boolean((own ? beside : page).now?.error), again }
   if (mock) return { ...shown, jobs: mock.jobs, old: [], loading: false, error: null }
   return {
     ...shown,
-    jobs: page.now?.data ?? [],
+    jobs: read?.jobs ?? [],
     /** While loading: the jobs of the page shown before. */
-    old: page.now ? [] : (page.last ?? []),
-    loading: id !== undefined && (!page.now || (!own && !count.now)),
-    error: page.now?.error ?? (own ? null : (count.now?.error ?? null)),
+    old: page.now ? [] : (page.last?.jobs ?? []),
+    loading: id !== undefined && !page.now,
+    error: page.now?.error ?? null,
   }
 }
 
@@ -1034,11 +1067,10 @@ export function useStatsOf(rows: Execution[]) {
   }, [liveMode, ids])
 }
 
-/** `/stats` of one run onto its row, unless an event said something newer meanwhile. */
+/** `/stats` of one run, as old as the question. */
 async function readStats(id: string) {
-  const asked = pushes
-  const s = await live.read.stats(id)
-  if (!pushedSince(id, asked)) applyStats(s)
+  const asked = ++clock
+  applyStats(await live.read.stats(id), asked)
 }
 
 const SERVICE_NAMES: Record<string, string> = { manager: 'Manager', postgres: 'Postgres', kafka: 'Kafka', workers: 'Workers' }
