@@ -573,8 +573,17 @@ class TestARetriedFailure:
         assert api.post(f"/executions/{execution_id}/retry-failed").status_code == 200
         found = _eventually(types, lambda t: len(t) == 2)
         assert found == {"DestinationError": (1, 0), "PermanentDestinationError": (1, 1)}
-        # Of a range before the retry, its failure there: it is still a failed job.
-        assert types(to=between) == {"DestinationError": (1, 1)}
+        # Of a range before the retry, its failure there; as a failed job it is where it ended last.
+        assert types(to=between) == {"DestinationError": (1, 0)}
+
+        # The history counts the job once, as Postgres does.
+        def failures(**until: str) -> List[int]:
+            listed = _get(api, "/analytics/pipelines", **{"from": since}, **until)["pipelines"]
+            return [p["failures"] for p in listed if p["pipeline"] == pipeline]
+
+        counted = _get(api, "/stats/timeline", since=since, step=60)["pipelines"]
+        [in_postgres] = [p["failed"] for p in counted if p["pipeline"] == pipeline]
+        assert failures() == [in_postgres] == [1]
 
 
 class TestAJobRetriedByItsPipeline:
@@ -701,11 +710,99 @@ class TestAJobRetriedByItsPipeline:
         assert sample(found["A"]) == ("A of lost at 20", f"{run}-lost", run)
         assert sample(found["B"]) == ("B of many at 80", f"{run}-many", run)
         assert sample(found["C"]) == ("C of worked at 100", None, None)
-        # Each at its own time. By minute 15 four jobs had failed; two of them still are.
+        # Each at its own time. Four jobs had failed by minute 15, and all of them ended later.
         early = counted(to=(began + timedelta(minutes=15)).isoformat())
-        assert {k: (e["failures"], e["failed_jobs"]) for k, e in early.items()} == {"A": (4, 2)}
+        assert {k: (e["failures"], e["failed_jobs"]) for k, e in early.items()} == {"A": (4, 0)}
         # The run has the number of them all: 2 + 8 + 2 + 2 + 3 + 2 + 2.
         assert _get(api, f"/analytics/executions/{run}")["failures"] == 21
+
+
+class TestAJobThatEndedAgain:
+    def test_a_job_that_ended_again_is_counted_by_its_last_ending(self, api: httpx.Client) -> None:
+        """Rows weeks old, written here, at a time no other test has jobs of. ``failed`` is the
+        only ending a job has another one after (``/retry-failed``)."""
+        pipeline = f"counted-{uuid.uuid4().hex[:12]}"
+        began = (_now() - timedelta(days=26)).replace(minute=0, second=0, microsecond=0)
+
+        def at(hour: int, minute: int = 0) -> datetime:
+            return began + timedelta(hours=hour, minutes=minute)
+
+        def overview(until: datetime) -> Dict[str, Any]:
+            asked = {"from": at(0, 10).isoformat(), "to": until.isoformat()}
+            return _get(api, "/analytics/overview", **asked)
+
+        end, later = at(4, 40), at(32)
+        before = {until: overview(until) for until in (end, later)}
+        endings = [
+            # job, outcome, hour it ended in (at 20 minutes past), records sent
+            ("worked", "failed", 0, 5),
+            ("worked", "failed", 2, 1),
+            ("worked", "completed", 4, 7),
+            ("failed", "failed", 0, 0),
+            ("failed", "failed", 3, 2),
+            ("cancelled", "failed", 1, 0),
+            ("cancelled", "cancelled", 3, 0),
+            ("once", "completed", 0, 10),
+            ("after", "failed", 1, 3),
+            ("after", "completed", 30, 4),
+        ]
+        for job, outcome, hour, records in endings:
+            query(
+                f"INSERT INTO {DATABASE}.job_outcomes (job_id, execution_id, pipeline_name, "
+                "outcome, state, error_type, records_output, duration_ms, created_at, completed_at)"
+                f" SELECT '{pipeline}-{job}', '{pipeline}', '{pipeline}', '{outcome}', '{outcome}',"
+                f" if('{outcome}' = 'failed', 'KeyError', ''), {records}, 5,"
+                f" '{at(0):%Y-%m-%d %H:%M:%S}', '{at(hour, 20):%Y-%m-%d %H:%M:%S}'"
+            )
+
+        def added(until: datetime, number: str) -> int:
+            return int(overview(until)[number]) - int(before[until][number])
+
+        # worked, failed and once; "after" ended last after the range, so it is not in it.
+        assert [added(end, n) for n in ("jobs", "failures", "records_out")] == [3, 1, 19]
+        assert [added(later, n) for n in ("jobs", "failures", "records_out")] == [4, 1, 23]
+        found = overview(end)
+        assert {"pipeline": pipeline, "failures": 1} in found["top_failing"]
+
+        def of_hour(hour: int, outcome: str) -> int:
+            """Jobs this test added to an hour."""
+            new, old = (
+                sum(h["jobs"].get(outcome, 0) for h in o["hourly"] if h["hour"] == stamp)
+                for stamp in [at(hour).isoformat()]
+                for o in (found, before[end])
+            )
+            return new - old
+
+        outcomes = ("completed", "failed", "cancelled")
+        assert [[of_hour(h, o) for o in outcomes] for h in range(5)] == [
+            [1, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 1, 1],
+            [1, 0, 0],
+        ]
+
+        asked = {"from": at(0, 10).isoformat(), "to": end.isoformat()}
+        [listed] = [
+            p
+            for p in _get(api, "/analytics/pipelines", **asked)["pipelines"]
+            if p["pipeline"] == pipeline
+        ]
+        assert (listed["jobs"], listed["failures"]) == (3, 1)
+        errors = _get(api, f"/analytics/pipelines/{pipeline}/errors", **asked)["errors"]
+        assert [(e["failures"], e["failed_jobs"]) for e in errors] == [(6, 1)]
+
+        for interval, past in (("1h", 0), ("15m", 15)):
+
+            def points(metric: str) -> Dict[datetime, float]:
+                path = f"/analytics/pipelines/{pipeline}/timeseries"
+                answer = _get(api, path, metric=metric, interval=interval, **asked)
+                return {_utc(p["at"]): p["value"] for p in answer["points"]}
+
+            first, third, fourth = at(0, past), at(3, past), at(4, past)
+            assert points("jobs") == {first: 1, third: 1, fourth: 1}
+            assert points("failures") == {third: 1}
+            assert points("records_out") == {first: 10, third: 2, fourth: 7}
 
 
 def _pages(api: httpx.Client, path: str, **params: Any) -> List[Dict[str, Any]]:

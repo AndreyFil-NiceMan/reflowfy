@@ -155,7 +155,10 @@ SELECT-only user (Helm `clickhouse.users.reader`; unset, the writer reads). `exe
 job ended (not per attempt: those `job_retry` ran again are in the row's `error_history`, the last 5, and
 `retry_count`). By error type (`_ERRORS_BY_TYPE`, a job's rows together: a parked job retried by hand keeps its history, so an attempt can be on two) and of one run, "failures" counts every attempt;
 beside a number of jobs (overview, pipelines, time series: `pipeline_hourly` has no retries) those that
-ended failed. "Failed jobs" are the jobs whose latest outcome failed. An interval of an
+ended failed. Jobs, failures, their records and "failed jobs" count a job once, by its latest ending and in the
+range of that one, as Postgres does: `pipeline_hourly` counts every ending, and `COUNTED` takes off it those of failed
+jobs (the only ones reopened) that ended again. A new way to reopen another state must be added there. Durations are of
+every ending. A job open again counts by its ending before until it ends. An interval of an
 hour or more reads `pipeline_hourly`. A run's row (list and detail, live or history) carries
 `jobs_completed`/`jobs_failed`/`deduplicated_jobs`/`records_skipped`/`records_deduplicated` under
 the live list's names and counted as it counts (`queries.RUN_COLUMNS`; history keeps jobs by

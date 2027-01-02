@@ -270,7 +270,7 @@ export interface Counted {
   step: number
   /** The time that was counted: the range may have moved on since. */
   window: Window
-  /** The history counts a job each time it ended (again after a retry by hand), Postgres once. */
+  /** Each job once, by its latest ending, from the history as from Postgres. */
   pipelines: Map<string, Totals>
 }
 
