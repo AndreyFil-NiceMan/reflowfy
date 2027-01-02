@@ -119,17 +119,26 @@ class RecordClaims:
             for target, h in pairs:
                 if h in won:
                     self._by_target.setdefault(id(target), {})[id(record)] = h
+        # Which of the job's equal records is sent: the first, but one that must arrive goes
+        # before one sent to an optional destination, whose failure nobody would hear of.
+        sender: Dict[bytes, int] = {}
+        if isinstance(destination, RecordDestination):
+            for position, (_, pairs) in enumerate(hashed):
+                for target, h in pairs:
+                    if destination.requires(target):
+                        sender.setdefault(h, position)
+        for position, (_, pairs) in enumerate(hashed):
+            for _, h in pairs:
+                sender.setdefault(h, position)
         kept: List[Any] = []
-        seen: Set[bytes] = set()
-        for record, pairs in hashed:
-            new_targets = [target for target, h in pairs if h in won and h not in seen]
-            seen.update(h for _, h in pairs)
+        for position, (record, pairs) in enumerate(hashed):
+            new_targets = [target for target, h in pairs if h in won and sender[h] == position]
             if not new_targets:
                 continue
             if isinstance(destination, RecordDestination) and len(new_targets) < len(pairs):
                 destination.keep_only(record, new_targets)
             kept.append(record)
-        dropped = len(won) < len(seen)
+        dropped = len(won) < len(sender)
         sent_before = dropped and await self._retry(
             lambda: any_sent_by_job(self._sessions, hashes, self._job_id), "read_sent_records"
         )

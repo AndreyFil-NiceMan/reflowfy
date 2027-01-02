@@ -43,10 +43,10 @@ e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecord
 none = "the message is the observable part"
 
 [[cover]]
-what = "Duplicate protection: another part of the same records is new work, the same part is not, and records sent before the parameter went keep their hash"
+what = "Duplicate protection: another part of the same records is new work, the same part is not, and records sent before the parameter went keep their hash. Of equal records in a job, one that must arrive goes before one for an optional destination"
 crosses = "nothing"
-source = ["reflowfy/destinations/api.py", "reflowfy/execution/content_dedup.py"]
-unit = ["tests/unit/test_api_destination.py::TestPerRecord::test_records_sent_before_the_upgrade_keep_their_identity"]
+source = ["reflowfy/destinations/api.py", "reflowfy/execution/content_dedup.py", "reflowfy/worker/record_claims.py"]
+unit = ["tests/unit/test_record_dedup_worker.py::test_of_equal_records_the_one_that_must_arrive_is_sent", "tests/unit/test_api_destination.py::TestPerRecord::test_records_sent_before_the_upgrade_keep_their_identity"]
 e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_what_is_sent_counts_for_duplicates"]
 [cover.observability]
 none = "duplicate protection already counts and logs the records it drops"

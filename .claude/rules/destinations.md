@@ -73,8 +73,9 @@ pyright rejects a one-argument function or one returning `None`. A hand-written
   (`body` of an `api_destination`) that the group key leaves out; the group holds each record's
   value in `own_config`, and `with_place` puts it back into the dedup identity, which is the hash
   releases up to 1.4.1 wrote (computed per record: a `token` in the body is part of it). Two
-  requests of one record that differ there are two groups. An optional one keeps a group per body,
-  so it fails for its own record only.
+  requests of one record that differ there are two groups. Optional ones keep a group per body,
+  so one that fails stops only those with the same body. `RecordClaims` gives a hash that several
+  records of a job have to one that requires its destination.
 - **Worker:** dedup hashes each record against **its own** destination
   (`destination_identity(d)` for each `d` in `destination.destinations_for(record)`), so one record
   to two topics is

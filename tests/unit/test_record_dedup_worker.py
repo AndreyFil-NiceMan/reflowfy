@@ -8,6 +8,7 @@ observability channels: the log line, JobStats on the job row, and metrics.
 import asyncio
 import json
 from typing import Any, Dict, List, Optional, cast
+from unittest.mock import patch
 
 import pytest
 from prometheus_client import REGISTRY
@@ -15,8 +16,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
-from reflowfy.core.exceptions import DestinationError, SkipRecord
+from reflowfy.core.exceptions import DestinationError, PermanentDestinationError, SkipRecord
 from reflowfy.core.delivery import report_sent
+from reflowfy.destinations.api import ApiDestination, api_destination
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.destinations.decorators import destination
 from reflowfy.destinations.fan_out import fan_out
@@ -673,3 +675,20 @@ async def test_a_router_for_the_records_left_that_skips_none_keeps_every_claim(a
     await _run(worker, "rd-list", "b", _ids(2, 3))
     assert _sent_ids(rest) == [3]
     assert (await _run(worker, "rd-list", "c", _ids(3, 3))).outcome == "deduplicated"
+
+
+async def test_of_equal_records_the_one_that_must_arrive_is_sent(add, worker):
+    """The first was optional: refused, the job completed, and the other was never sent."""
+
+    async def refused(self: Any, built: Any) -> None:
+        raise PermanentDestinationError("api", "HTTP 400")
+
+    def build(record: Any, params: Any) -> Any:
+        made = api_destination(url="https://api.example.com/u", body="same")
+        return fan_out(made, optional=[made]) if record["id"] == 1 else made
+
+    router: Any = destination("rd_must", per_record=True)(build)()
+    add(KeyedPipeline("rd-must", router, "k"))
+    with patch.object(ApiDestination, "_request", refused):
+        result = await _run(worker, "rd-must", "a", [{"id": 1, "k": 1}, {"id": 2, "k": 1}])
+    assert not result.success

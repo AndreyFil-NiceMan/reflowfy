@@ -685,6 +685,8 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
 
     def _warn_unmatched_params_field(self, records: List[Any]) -> None:
         params_field = self.config.get("params_field")
+        if self._body_given and self.records_at is not None and len(records) < self.records_at[1]:
+            return  # a part of the job, perhaps one record: another part may have the field
         if (
             params_field
             and records

@@ -626,6 +626,17 @@ class TestPerRecord:
         said = [r for r in caplog.records if "params_field" in r.getMessage()]
         assert len(said) == 1
 
+        # Not for the one record of an optional request: the others may have the field.
+        def optional(record: Any, params: Any) -> Any:
+            made = build(record, params)
+            return fan_out(made, optional=[made])
+
+        router = destination("ut_one_optional", per_record=True)(optional)()
+        caplog.clear()
+        with patch.object(ApiDestination, "_request", request):
+            await router.send([{"id": 1, "x": 1}, {"id": 2, "x": 2, "query": {"a": 1}}], {})
+        assert not [r for r in caplog.records if "params_field" in r.getMessage()]
+
     async def test_the_removed_parameter_fails_the_job_whatever_on_error_says(self):
         """Skipped like a bad record, every record would be dropped after the upgrade."""
         call: Any = api_destination
@@ -671,21 +682,24 @@ class TestPerRecord:
         }
         # As per_record=True wrote it, and as a function's own request without it did.
         assert config(api_destination(url=url)) == {**was, "body": None, "per_record": True}
-        part = config(api_destination(url=url, body={"a": 1}))
-        assert part == {**was, "body": {"a": 1}, "per_record": False}
+        own = config(api_destination(url=url, body={"a": 1}))
+        assert own == {**was, "body": {"a": 1}, "per_record": False}
+
+        def part(record: Any) -> Any:
+            return record and record["x"]
 
         def build(record: Any, params: Any) -> Any:
-            return api_destination(url=url, body=record["x"])
+            return api_destination(url=url, body=part(record))
 
         router = destination("ut_ids", per_record=True)(build)()
-        records = [{"x": 1}, {"x": {"a": 1}}, {"x": {"token": "b"}}, {"x": {"token": "c"}}]
+        records = [{"x": 1}, {"x": {"a": 1}}, {"x": {"token": "b"}}, {"x": {"token": "c"}}, None]
         await router.route(records, {})
         places: List[Any] = []
         for record in records:
             (target,) = router.destinations_for(record)
             places.append(with_place(destination_identity(target), target, record))
             # What a destination made for this record alone has, its body's token hashed too.
-            alone = api_destination(url=url, body=record["x"]).for_each_record()
+            alone = api_destination(url=url, body=part(record)).for_each_record()
             assert places[-1] == destination_identity(alone)
         assert places[2] != places[3]
 

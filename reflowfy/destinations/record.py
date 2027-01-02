@@ -183,6 +183,7 @@ class RecordDestination(BaseDestination):
         ``define_destination`` (built once, in ``__init__``) used to carry its groups,
         its routed records and its ``failed_optional`` into the next job."""
         self._groups: List[BaseDestination] = []
+        self._index_of: Dict[int, int] = {}  # a group's id() -> its place in _groups
         # The number: destinations of one record that differ only in what is its own.
         self._group_by_key: Dict[Tuple[str, int], int] = {}
         self._named_in_keys: List[List[Any]] = []
@@ -243,6 +244,10 @@ class RecordDestination(BaseDestination):
             return [self._groups[index] for index in self._groups_of_record[id(record)]]
         except KeyError:
             raise KeyError(f"record_destination {self.name!r}: record was not routed") from None
+
+    def requires(self, destination: BaseDestination) -> bool:
+        """Whether the job fails when this one of :attr:`destinations` does."""
+        return self._group_required[self._index_of[id(destination)]]
 
     def keep_only(self, record: Any, destinations: Sequence[BaseDestination]) -> None:
         """Send ``record`` only to these of its destinations (content dedup: the others
@@ -357,6 +362,8 @@ class RecordDestination(BaseDestination):
             return
         if self.name in _advised:
             return
+        if len({self._key(d, shared=True) for d in self._groups}) < routed:
+            return  # optional ones apart only by their body
         _advised.add(self.name)
         logger.warning(
             "%s built a destination per record (%d/%d): put per-record values in "
@@ -424,6 +431,7 @@ class RecordDestination(BaseDestination):
             destination.own_config = {id(record): own}
         destination.connection_pool = self._pool
         destination.request_budget = self._budget
+        self._index_of[id(destination)] = len(self._groups)
         self._groups.append(destination)
         self._group_required.append(not optional)
         self._group_by_key[key] = len(self._groups) - 1
@@ -488,7 +496,7 @@ class RecordDestination(BaseDestination):
 
     def failed_alone(self, destination: BaseDestination, exc: Exception, records: int) -> bool:
         """Record the failure of a group if it is optional; False if it fails the job."""
-        if self._group_required[next(i for i, g in enumerate(self._groups) if g is destination)]:
+        if self.requires(destination):
             return False
         self._optional_failed(destination, exc, records)
         return True

@@ -394,8 +394,14 @@ class TestDestinationPerRecordAdvice:
         def own_body(record: Any, params: Any) -> Any:
             return api_destination(url="https://api.example.com/u/{id}", body=dict(record))
 
+        @destination("advice_optional_body", per_record=True)
+        def optional_body(record: Any, params: Any) -> Any:
+            copy_to = api_destination(url="https://api.example.com/u/{id}", body=dict(record))
+            return fan_out(copy_to, optional=[copy_to])
+
         with capture("reflowfy.destinations.record") as logs:
             await own_body().route(_regions(50, "a"), {})
+            await optional_body().route(_regions(50, "a"), {})
             await small().route(_regions(5, "a"), {})
             await grouped().route(_regions(50, "a"), {})
         assert not [m for m in logs if "built a destination per record" in m]

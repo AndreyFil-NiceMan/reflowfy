@@ -105,7 +105,10 @@ def _account_fingerprint(destination: str, config: Dict[str, Any]) -> Dict[str, 
     return {"credential": hashlib.sha256(text.encode()).hexdigest()}
 
 
-def destination_identity(destination: Any, record: Any = None) -> Dict[str, Any]:
+_NO_RECORD = object()  # None can be a record
+
+
+def destination_identity(destination: Any, record: Any = _NO_RECORD) -> Dict[str, Any]:
     """Where a job writes: the destination's class plus its config, credentials hashed.
 
     Part of every record's hash so the same records sent somewhere else (another
@@ -133,7 +136,7 @@ def destination_identity(destination: Any, record: Any = None) -> Dict[str, Any]
         identity_config() if callable(identity_config) else getattr(destination, "config", None)
     )
     settings = cast(Dict[str, Any], config) if isinstance(config, dict) else {}
-    if record is not None:
+    if record is not _NO_RECORD:
         settings = {**settings, **destination.own_config[id(record)]}
     return {
         "type": name,
