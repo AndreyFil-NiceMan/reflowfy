@@ -29,6 +29,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_analytics_api.py::test_a_run_in_progress_is_live_and_ended_it_is_history_once",
 ]
+e2e_exempt = { "reflowfy/reflow_manager/analytics_routes.py:359-361" = "no watermark yet: a fresh history before its first copy; the e2e sync has copied runs before any test of the list; unit-tested (test_before_the_first_copy_every_run_is_counted_once, test_the_first_copy_ever_during_a_request_adds_no_run)" }
 
 [cover.observability]
 none = "the same answers, right while runs move; no copy is read and left out any more, so the debug line analytics_stale_rows_hidden that counted them is gone"
