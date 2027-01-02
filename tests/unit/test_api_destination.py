@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import inspect
 import json
 import logging
 from typing import Any, List
@@ -662,6 +663,12 @@ class TestPerRecord:
         (each,) = router.destinations  # one for all the records
         assert (each.record_pacing, shared.record_pacing) == ("per_request", "refuse")
         assert as_destination(shared) is shared and shared.config["per_record"] is False
+        assert shared.for_each_record().for_each_record() is shared.for_each_record()
+        # Beside another one, it still sends one request for the whole job.
+        with patch.object(ApiDestination, "_request") as request:
+            await as_destination([shared, api_destination(url="https://x", body=1)]).send([1, 2])
+        assert request.await_count == 2
+        assert "body: Any = <not given>" in str(inspect.signature(api_destination))
 
     async def test_records_sent_before_the_upgrade_keep_their_identity(self):
         """A duplicate-protected pipeline must not send them all again."""
