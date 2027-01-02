@@ -25,7 +25,9 @@ from reflowfy import (
     RecordDestination,
     RuntimeParams,
     Transformations,
+    console_destination,
     destination,
+    fan_out,
     job,
     transformation,
 )
@@ -59,7 +61,7 @@ class ApiPerRecordParams(RuntimeParams, total=False):
         Param(
             "'field': body= is a field of the record. 'same': one url and body for every "
             "record, one record twice. 'none': body=None. 'not_json': record 10's is a set. 'params': query parameters from the "
-            "record. 'per_job': {id} without the decorator, refused. 'removed': the old per_record=",
+            "record. 'per_job': {id} without the decorator, refused. 'copies': several requests per record. 'removed': the old per_record=",
             default="",
         ),
     ]
@@ -117,6 +119,24 @@ def chosen_body(record: Record, runtime_params: ApiPerRecordParams) -> BaseDesti
     )
 
 
+@destination("e2e_api_copies", per_record=True)
+def copies(record: Record, runtime_params: ApiPerRecordParams) -> Any:
+    def request(body: Any) -> BaseDestination:
+        return api_destination(
+            url=f"{MOCK_BASE_URL}/items/{runtime_params['run']}/{{id}}",
+            auth_type="bearer",
+            auth_token="test-webhook-token",
+            body=body,
+            params_field="query",
+        )
+
+    name = request(record["name"])
+    if record["id"] == 10:
+        return [name, request({"also": 10})]
+    audit = request({"audit": record["id"]})
+    return fan_out(name, audit, optional=[audit])
+
+
 @destination("e2e_api_removed_option", per_record=True, on_error="skip")
 def removed_option(record: Record, runtime_params: ApiPerRecordParams) -> BaseDestination:
     old: Any = {"per_record": True}
@@ -149,10 +169,17 @@ class E2EApiPerRecordPipeline(AbstractPipeline[ApiPerRecordParams]):
 
     def define_destination(
         self, records: Records, runtime_params: ApiPerRecordParams
-    ) -> BaseDestination:
+    ) -> Destinations:
         job = str(records[0]["id"]) if records else ""
         if runtime_params.get("body") in ("field", "same", "none", "not_json"):
             return chosen_body()
+        if runtime_params.get("body") == "copies":
+            url = f"{MOCK_BASE_URL}/items/{runtime_params['run']}/0"
+            token = "test-webhook-token"
+            whole = api_destination(
+                url=url, auth_type="bearer", auth_token=token, body={"job": job}
+            )
+            return [copies(), whole, console_destination()]
         if runtime_params.get("body") == "removed":
             return removed_option()
         if runtime_params.get("body") == "per_job":

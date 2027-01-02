@@ -152,10 +152,28 @@ class TestPerRecordDelivery:
         # Each of the 2 jobs sends 10 records, and its first one (the same object) again.
         assert [r["body"] for r in _items(run_key)["received"]] == [{"same": True}] * 22
 
-    def test_without_the_decorator_a_placeholder_fails_the_job(self, manager, run_key):
+    def test_several_requests_for_one_record(self, manager, run_key):
+        """To one URL with other bodies, some optional, beside one request for the job."""
         stats = _run_and_wait(
-            manager, {"run": run_key, "count": 10, "batch_size": 10, "body": "per_job"}
+            manager, {"run": run_key, "count": 10, "batch_size": 10, "body": "copies"}
         )
+
+        assert stats["state"] == "completed", stats
+        sent: Dict[int, List[Any]] = {}
+        for request in _items(run_key)["received"]:
+            sent.setdefault(int(request["item_id"]), []).append(request["body"])
+        assert sent.pop(0) == [{"job": "1"}]
+        assert sorted(sent) == list(range(1, 11))
+        for record_id, bodies in sent.items():
+            extra = {"also": 10} if record_id == 10 else {"audit": record_id}
+            assert len(bodies) == 2 and extra in bodies, (record_id, bodies)
+
+    @pytest.mark.parametrize("use_body_field", [False, True])
+    def test_without_the_decorator_a_placeholder_fails_the_job(
+        self, manager, run_key, use_body_field
+    ):
+        params = {"run": run_key, "count": 10, "batch_size": 10, "body": "per_job"}
+        stats = _run_and_wait(manager, {**params, "use_body_field": use_body_field})
 
         assert stats["state"] == "failed", stats
         assert _items(run_key)["received"] == []
