@@ -47,7 +47,7 @@ export function Pick({ label, value, options, onChange, ...trigger }: PickProps)
 }
 
 /** A Pick for long lists: type to narrow it. */
-export function SearchPick({ label, value, options, onChange, className, ...trigger }: PickProps) {
+export function SearchPick({ label, value, options, onChange, className, ...trigger }: PickProps & { label: string }) {
   const chosen = options.find((o) => o.value === value) ?? null
   return (
     <Combobox autoHighlight items={options} value={chosen} onValueChange={(o) => onChange(o?.value ?? '')} isItemEqualToValue={(a, b) => a.value === b.value}>
@@ -55,7 +55,7 @@ export function SearchPick({ label, value, options, onChange, className, ...trig
         <span className="truncate">{chosen?.label ?? value}</span>
       </ComboboxTrigger>
       <ComboboxContent aria-label={label}>
-        <ComboboxInput showTrigger={false} placeholder="Search" aria-label={`Search: ${label ?? 'the list'}`} />
+        <ComboboxInput showTrigger={false} placeholder="Search" aria-label={`Search: ${label}`} />
         <ComboboxEmpty>Nothing matches.</ComboboxEmpty>
         <ComboboxList>
           {(o: Option) => (

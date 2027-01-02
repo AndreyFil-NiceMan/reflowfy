@@ -157,7 +157,6 @@ describe('The DLQ on the mock', () => {
     expect(rowOf('returns_backfill')).toHaveTextContent('to_day=2026-07-15')
     expect(rowOf('returns_backfill')).toHaveTextContent('300 jobs / min')
   })
-
 })
 
 describe('The DLQ on the API', () => {
