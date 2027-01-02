@@ -189,12 +189,21 @@ def test_a_placeholder_nothing_fills_is_refused_and_sends_nothing(project: Proje
         assert refused.code == 1, str(refused)
         says = f"api_destination: {where} has the placeholder {{id}}, which is filled from each"
         assert says in flat(refused), str(refused)
-        assert "it needs per_record=True" in flat(refused), str(refused)
+        assert "return it from a @destination(per_record=True) function" in flat(refused), str(
+            refused
+        )
     assert sent() == 0
 
     # What the message asks for: one request for each of the two records.
-    fixed = f"url='{url}', params={{'id': '{{data.id}}'}}, per_record=True"
-    project.write_pipeline("orders", send(fixed).replace(", body={'ok': 1}", ""))
+    fixed = f"api_destination(url='{url}', params={{'id': '{{data.id}}'}})"
+    project.write_pipeline(
+        "orders",
+        pipeline(
+            "orders",
+            define_destination="from reflowfy import api_destination, destination; "
+            f"return destination('each', per_record=True)(lambda record, params: {fixed})",
+        ),
+    )
     ran = project.cli("test", "orders", "--no-input", env=live_env())
     assert ran.code == 0, str(ran)
     assert sent() == 2

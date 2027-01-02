@@ -101,9 +101,12 @@ class Dry(AbstractPipeline[DryParams]):
         if to == "routed":
             return cli_rva_route
         run = runtime_params.get("run", "")
-        return api_destination(
-            url=os.environ["WEBHOOK_URL"] + "/gaps/" + run + "/{tenant}", per_record=True
-        )
+
+        @destination(per_record=True)
+        def each(record: Any, params: Any) -> Any:
+            return api_destination(url=os.environ["WEBHOOK_URL"] + "/gaps/" + run + "/{tenant}")
+
+        return each
 """
 
 

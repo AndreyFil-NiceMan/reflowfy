@@ -42,6 +42,7 @@ from reflowfy import (
     transformation,
 )
 from tests.e2e.test_pipelines.framework_gaps_pipelines import NO_RETRY, gap_destination, gap_url
+from tests.e2e.test_pipelines.each_record import each_record
 
 MANAGER_INTERNAL_URL = os.getenv("E2E_R32F_MANAGER_URL", "http://localhost:8001")
 
@@ -173,12 +174,13 @@ class R32fUnhealthyDedup(AbstractPipeline[R32fDedupParams]):
         url = gap_url(run, "opt")
         if runtime_params.get("opt_down"):
             url += "?head_status=503"
-        optional = api_destination(
-            url=url,
-            per_record=True,
-            headers={"X-R32F-Run": run},  # a client of its own: a health result of its own
-            retry_config=NO_RETRY,
-            # Where it writes, whatever the URL's ?head_status: one identity in both runs.
-            dedup_identity={"e2e_r32f_unhealthy_dedup": run},
+        optional = each_record(
+            api_destination(
+                url=url,
+                headers={"X-R32F-Run": run},  # a client of its own: a health result of its own
+                retry_config=NO_RETRY,
+                # Where it writes, whatever the URL's ?head_status: one identity in both runs.
+                dedup_identity={"e2e_r32f_unhealthy_dedup": run},
+            )
         )
         return fan_out(gap_destination(run, "req"), optional, optional=[optional])

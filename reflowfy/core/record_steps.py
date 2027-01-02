@@ -28,7 +28,7 @@ from reflowfy.core.async_utils import (
     run_in_thread,
     wait_for,
 )
-from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
+from reflowfy.core.exceptions import RemovedOption, SkipJob, SkipRecord, error_name
 from reflowfy.core.record_templates import key_value
 from reflowfy.core.secrets import mask_error_text, mask_url_passwords_in_text
 from reflowfy.core.spans import add_event
@@ -316,7 +316,7 @@ async def call_each_record(
             mark_record(origins[index])
         try:
             result = await call(record)
-        except SkipJob:
+        except (SkipJob, RemovedOption):
             raise
         except Exception as exc:
             results[index] = raised(index, exc)
@@ -329,7 +329,7 @@ async def call_each_record(
                 mark_record(origins[index])
             try:
                 result = call_user_code(call, record)
-            except SkipJob:
+            except (SkipJob, RemovedOption):
                 raise
             except Exception as exc:
                 results[index] = raised(index, exc)

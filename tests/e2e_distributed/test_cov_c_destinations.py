@@ -85,10 +85,10 @@ class TestApiPerRecord:
             ("headers_fn_raises", "headers function failed on record 1 of 5: LookupError"),
             ("headers_fn_not_mapping", "headers function returned list for record 1 of 5"),
             ("headers_fn_bad_value", "headers on record 1 of 5 must map str to str"),
-            ("fn_without_per_record", "a headers function needs per_record=True"),
-            ("body_with_per_record", "do not pass body= as well"),
-            ("body_field_without_per_record", "body_field= requires per_record=True"),
-            ("params_field_without_per_record", "params_field= requires per_record=True"),
+            ("fn_without_per_record", "headers= is a function of the record, but"),
+            ("body_and_body_field", "pass body= or body_field=, not both"),
+            ("body_field_without_per_record", "body_field= names a field of the record, but"),
+            ("params_field_without_per_record", "params_field= names a field of the record, but"),
             ("same_fields", "params_field= and body_field= must differ"),
             ("unreachable", "Request failed"),
             ("unhealthy", "Destination health check failed"),
@@ -226,7 +226,7 @@ class TestRetryAfterCancel:
 
 
 class TestRouting:
-    def test_skips_by_reason_and_by_error_and_a_destination_per_record(
+    def test_skips_by_reason_and_by_error_and_a_body_per_record(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
         execution = manager.run("dist_cov_c_route", params(total=20, per_job=20, scenario="route"))
@@ -236,7 +236,7 @@ class TestRouting:
         assert_exactly_once(sink, channel, [i for i in ids(20) if i not in skipped])
         (stats,) = _job_stats(manager, execution)
         assert stats["record_skip_reasons"] == {"multiple of five": 4, "KeyError": 2}
-        assert stats["destinations"] == 14
+        assert stats["destinations"] == 1  # the records differ in the body alone
 
     def test_every_record_skipped_sends_nothing(
         self, manager: Manager, sink: Sink, channel: str, params: Params

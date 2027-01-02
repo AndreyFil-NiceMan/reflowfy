@@ -815,7 +815,7 @@ class TestWhichTracesAreKept:
 
 def test_where_a_destination_writes_never_holds_a_credential() -> None:
     url = "https://user:pw@{region}.crm.internal/items/{id}?token=t"
-    assert api_destination(url=url, per_record=True).span_target() == {
+    assert api_destination(url=url).for_each_record().span_target() == {
         "host": "{region}.crm.internal"
     }
     kafka = kafka_destination(bootstrap_servers="b:9092", topic="orders")

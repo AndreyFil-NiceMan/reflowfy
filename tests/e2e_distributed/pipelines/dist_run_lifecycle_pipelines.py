@@ -33,18 +33,22 @@ from reflowfy import (
     job,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 
 
-def _per_record(run_params: Any, **options: Any) -> Any:
+def _record_request(run_params: Any, **options: Any) -> Any:
     return api_destination(
         url=f"{run_params.get('sink_url', SINK)}/record/{run_params['run']}/{{id}}",
         method="PUT",
-        per_record=True,
         retry_config=RetryConfig(max_attempts=1),
         **options,
     )
+
+
+def _per_record(run_params: Any, **options: Any) -> Any:
+    return each_record(_record_request(run_params, **options))
 
 
 class DistRunParams(RuntimeParams, total=False):
@@ -58,7 +62,7 @@ class DistRunParams(RuntimeParams, total=False):
 
 @destination(name="dist_run_one_at_a_time", per_record=True, concurrency=1)
 def one_at_a_time(record: Any, runtime_params: DistRunParams) -> Any:
-    return _per_record(runtime_params)
+    return _record_request(runtime_params)
 
 
 @transformation(name="dist_run_take_a_while")

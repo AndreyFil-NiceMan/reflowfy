@@ -28,7 +28,9 @@ from typing_extensions import Annotated, NotRequired, Required
 from reflowfy import (
     AbstractPipeline,
     AsyncTransformation,
+    BaseDestination,
     Param,
+    RecordDestination,
     RetryConfig,
     RuntimeParams,
     SkipRecord,
@@ -37,6 +39,17 @@ from reflowfy import (
     job,
     transformation,
 )
+
+
+@destination("each_review_a", per_record=True)
+def _to_one(record: Any, runtime_params: Any, *, one: BaseDestination) -> BaseDestination:
+    return one
+
+
+def each_record(one: BaseDestination) -> RecordDestination:
+    """As tests/e2e/test_pipelines/each_record.py, which the project this file is copied to lacks."""
+    return _to_one(one=one)
+
 
 SINK = "http://e2e-sink:8080"
 QUICK_RETRY = RetryConfig(max_attempts=2, min_wait_seconds=0.1, max_wait_seconds=0.5, multiplier=1)
@@ -78,12 +91,13 @@ class DistRvaParamsField(AbstractPipeline[DistRvaParams]):
 
     def define_destination(self, records: List[Any], runtime_params: DistRvaParams) -> Any:
         key = "data.id" if runtime_params.get("scenario") == "nested" else "id"
-        return api_destination(
-            url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{{key}}}",
-            method="PUT",
-            per_record=True,
-            params_field="query",
-            retry_config=QUICK_RETRY,
+        return each_record(
+            api_destination(
+                url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{{key}}}",
+                method="PUT",
+                params_field="query",
+                retry_config=QUICK_RETRY,
+            )
         )
 
 
@@ -116,11 +130,12 @@ class DistRvaAsyncInner(AbstractPipeline[DistRvaParams]):
         return [dist_rva_calls_async]
 
     def define_destination(self, records: List[Any], runtime_params: DistRvaParams) -> Any:
-        return api_destination(
-            url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{id}}",
-            method="PUT",
-            per_record=True,
-            retry_config=NO_RETRY,
+        return each_record(
+            api_destination(
+                url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{id}}",
+                method="PUT",
+                retry_config=NO_RETRY,
+            )
         )
 
 
@@ -134,19 +149,22 @@ class DistRvaDryParams(DistRvaParams, total=False):
     complete: Annotated[NotRequired[str], Param("yes: every record has tenant", default="no")]
 
 
-def _by_tenant(runtime_params: Any) -> Any:
+def _tenant_request(runtime_params: Any) -> Any:
     """One ``PUT /record/<run>.<tenant>/<id>`` per record: the channel names the tenant."""
     return api_destination(
         url=f"{_sink(runtime_params)}/record/{runtime_params['run']}.{{tenant}}/{{id}}",
         method="PUT",
-        per_record=True,
         retry_config=NO_RETRY,
     )
 
 
+def _by_tenant(runtime_params: Any) -> Any:
+    return each_record(_tenant_request(runtime_params))
+
+
 @destination(per_record=True)
 def dist_rva_route(record: Dict[str, Any], runtime_params: Any) -> Any:
-    return _by_tenant(runtime_params)
+    return _tenant_request(runtime_params)
 
 
 class DistRvaDry(AbstractPipeline[DistRvaDryParams]):
@@ -187,9 +205,10 @@ class DistRvaBatchSkip(AbstractPipeline[DistRvaParams]):
         return [dist_rva_batch_skip_step]
 
     def define_destination(self, records: List[Any], runtime_params: DistRvaParams) -> Any:
-        return api_destination(
-            url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{id}}",
-            method="PUT",
-            per_record=True,
-            retry_config=NO_RETRY,
+        return each_record(
+            api_destination(
+                url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{id}}",
+                method="PUT",
+                retry_config=NO_RETRY,
+            )
         )

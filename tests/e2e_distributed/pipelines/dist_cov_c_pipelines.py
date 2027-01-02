@@ -48,6 +48,7 @@ from reflowfy import (
     transformation,
 )
 from reflowfy.destinations.base import DestinationError
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 NO_RETRY = RetryConfig(max_attempts=1)
@@ -87,10 +88,12 @@ def _ingest(params: Any, channel: str, records: List[Any], **kwargs: Any) -> Any
     )
 
 
+def _record_request(params: Any, channel: str, **kwargs: Any) -> Any:
+    return api_destination(url=f"{_sink(params)}/record/{channel}/{{id}}", method="PUT", **kwargs)
+
+
 def _per_record(params: Any, channel: str, **kwargs: Any) -> Any:
-    return api_destination(
-        url=f"{_sink(params)}/record/{channel}/{{id}}", method="PUT", per_record=True, **kwargs
-    )
+    return each_record(_record_request(params, channel, **kwargs))
 
 
 # --------------------------------------------------------------------------------
@@ -155,25 +158,24 @@ class DistCovCApi(AbstractPipeline[CovCParams]):
         record_url = f"{sink}/record/{run}/{{id}}"
         params = {"region": "{data.region}", "tags": "{tags}", "fixed": "f", "drop": "d"}
         if mode == "params_and_headers":
-            return api_destination(
-                url=record_url,
-                method="PUT",
-                per_record=True,
-                params=params,
-                params_field="query",
-                headers={"x-cov-region": "{data.region}", "x-cov-static": "s"},
+            return each_record(
+                api_destination(
+                    url=record_url,
+                    method="PUT",
+                    params=params,
+                    params_field="query",
+                    headers={"x-cov-region": "{data.region}", "x-cov-static": "s"},
+                )
             )
         if mode == "headers_fn":
-            return api_destination(
-                url=record_url, method="PUT", per_record=True, headers=_parity_headers
+            return each_record(
+                api_destination(url=record_url, method="PUT", headers=_parity_headers)
             )
         if mode == "params_field_not_dict":
-            return api_destination(
-                url=record_url, method="PUT", per_record=True, params_field="query"
-            )
+            return each_record(api_destination(url=record_url, method="PUT", params_field="query"))
         if mode == "param_missing":
-            return api_destination(
-                url=record_url, method="PUT", per_record=True, params={"x": "{nope}"}
+            return each_record(
+                api_destination(url=record_url, method="PUT", params={"x": "{nope}"})
             )
         failing_headers = {
             "headers_fn_raises": _raising_headers,
@@ -181,8 +183,8 @@ class DistCovCApi(AbstractPipeline[CovCParams]):
             "headers_fn_bad_value": _int_headers,
         }
         if mode in failing_headers:
-            return api_destination(
-                url=record_url, method="PUT", per_record=True, headers=failing_headers[mode]
+            return each_record(
+                api_destination(url=record_url, method="PUT", headers=failing_headers[mode])
             )
         if mode == "raw_body":
             return api_destination(url=f"{sink}/ingest/{run}", body="raw text body")
@@ -202,16 +204,14 @@ class DistCovCApi(AbstractPipeline[CovCParams]):
         # Configurations api_destination refuses when it is built.
         if mode == "fn_without_per_record":
             return api_destination(url=record_url, headers=_parity_headers)
-        if mode == "body_with_per_record":
-            return api_destination(url=record_url, per_record=True, body={"a": 1})
+        if mode == "body_and_body_field":
+            return each_record(api_destination(url=record_url, body={"a": 1}, body_field="x"))
         if mode == "body_field_without_per_record":
             return api_destination(url=record_url, body_field="data")
         if mode == "params_field_without_per_record":
             return api_destination(url=record_url, params_field="query")
         if mode == "same_fields":
-            return api_destination(
-                url=record_url, per_record=True, params_field="x", body_field="x"
-            )
+            return each_record(api_destination(url=record_url, params_field="x", body_field="x"))
         raise ValueError(f"unknown scenario {mode!r}")
 
 
@@ -295,15 +295,15 @@ def _route_choice(record: Dict[str, Any], params: Any) -> Any:
             raise SkipRecord("multiple of five", extra={"record_id": i})
         if i % 7 == 0:
             raise KeyError("no route")
-        return _ingest(params, run, [record])  # its own body: a destination per record
+        return _ingest(params, run, [record])  # one destination: only the body differs
     if mode == "fails":
         if i == 2:
             raise KeyError("no route")
-        return _per_record(params, run)
+        return _record_request(params, run)
     if mode == "bad_return":
         return "not a destination"
     if mode == "returns_fan_out":
-        return fan_out(_per_record(params, run), _per_record(params, f"{run}-copy"))
+        return fan_out(_record_request(params, run), _record_request(params, f"{run}-copy"))
     if mode == "returns_router":
         return dist_cov_c_router_skip()
     raise ValueError(f"unknown scenario {mode!r}")
@@ -325,7 +325,7 @@ async def dist_cov_c_router_async(record: Dict[str, Any], runtime_params: Any) -
         await asyncio.sleep(3)  # past the timeout: skipped as TimeoutError
     if record["id"] == 1:
         raise RuntimeError("async lookup failed")
-    return _per_record(runtime_params, runtime_params["run"])
+    return _record_request(runtime_params, runtime_params["run"])
 
 
 class DistCovCRoute(AbstractPipeline[CovCParams]):
@@ -360,8 +360,8 @@ class DistCovCRoute(AbstractPipeline[CovCParams]):
 def dist_cov_c_dedup_router(record: Dict[str, Any], runtime_params: Any) -> Any:
     run = runtime_params["run"]
     if runtime_params.get("scenario") == "multi_ab":
-        return [_per_record(runtime_params, run), _per_record(runtime_params, f"{run}-b")]
-    return _per_record(runtime_params, run)
+        return [_record_request(runtime_params, run), _record_request(runtime_params, f"{run}-b")]
+    return _record_request(runtime_params, run)
 
 
 class DistCovCDedup(AbstractPipeline[CovCParams]):

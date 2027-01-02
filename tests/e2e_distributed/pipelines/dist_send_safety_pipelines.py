@@ -35,6 +35,7 @@ from reflowfy import (
     kafka_destination,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
@@ -81,12 +82,13 @@ class DistSafetyApi(AbstractPipeline[DistSafetyParams]):
         sink = runtime_params.get("sink_url", SINK)
         if runtime_params.get("host_field"):
             sink = sink.replace(httpx.URL(sink).host, "{host}")
-        return api_destination(
-            url=f"{sink}/record/{runtime_params['run']}/{{id}}",
-            method="PUT",
-            per_record=True,
-            timeout=runtime_params.get("timeout", 30.0),
-            retry_config=RETRY,
+        return each_record(
+            api_destination(
+                url=f"{sink}/record/{runtime_params['run']}/{{id}}",
+                method="PUT",
+                timeout=runtime_params.get("timeout", 30.0),
+                retry_config=RETRY,
+            )
         )
 
 

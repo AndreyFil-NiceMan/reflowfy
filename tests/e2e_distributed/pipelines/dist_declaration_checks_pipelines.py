@@ -32,13 +32,18 @@ from reflowfy import (
     start_pipeline,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 
 
-def _send(url: str, run: str) -> Any:
+def _record_request(url: str, run: str) -> Any:
     """One ``PUT /record/<run>/<id>`` per record."""
-    return api_destination(url=f"{url}/record/{run}/{{id}}", method="PUT", per_record=True)
+    return api_destination(url=f"{url}/record/{run}/{{id}}", method="PUT")
+
+
+def _send(url: str, run: str) -> Any:
+    return each_record(_record_request(url, run))
 
 
 class DistAcParams(RuntimeParams, total=False):
@@ -135,7 +140,7 @@ class DistAcDefaults(AbstractPipeline[DistAcDefaultParams]):
 
 @destination(per_record=True)
 def dist_ac_route(record: Record, runtime_params: DistAcRequiredParams) -> Any:
-    return _send(runtime_params["sink_url"], runtime_params["run"])
+    return _record_request(runtime_params["sink_url"], runtime_params["run"])
 
 
 class DistAcTypedList(AbstractPipeline[DistAcRequiredParams]):

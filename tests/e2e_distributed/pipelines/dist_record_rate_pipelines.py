@@ -1,7 +1,7 @@
 """Pipelines for the record rate limit tests (``test_record_rate_limit.py``).
 
 dist_record_rate    ``total`` generated records in jobs of ``per_job``, every record in its own
-                    ``PUT <sink>/record/<run>/<id>`` (``api_destination(per_record=True)``), at
+                    ``PUT <sink>/record/<run>/<id>`` (``api_destination`` per record), at
                     ``record_rate_limit`` = 1200 a minute (20 a second) for every worker
                     together, after one pass-through step. The sink stamps when each
                     request arrived.
@@ -28,6 +28,7 @@ from reflowfy import (
 )
 from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.base import RetryConfig
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 
@@ -87,9 +88,10 @@ class DistRecordRate(AbstractPipeline[DistRecordRateParams]):
         self, records: Records, runtime_params: DistRecordRateParams
     ) -> BaseDestination:
         sink = runtime_params.get("sink_url", SINK)
-        return api_destination(
-            url=f"{sink}/record/{runtime_params['run']}/{{id}}",
-            method="PUT",
-            per_record=True,
-            retry_config=RetryConfig(max_attempts=1),
+        return each_record(
+            api_destination(
+                url=f"{sink}/record/{runtime_params['run']}/{{id}}",
+                method="PUT",
+                retry_config=RetryConfig(max_attempts=1),
+            )
         )

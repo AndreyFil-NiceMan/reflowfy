@@ -29,7 +29,7 @@ from reflowfy import (
     destination,
     transformation,
 )
-from tests.e2e.test_pipelines.framework_gaps_pipelines import gap_destination
+from tests.e2e.test_pipelines.framework_gaps_pipelines import gap_destination, gap_request
 from tests.e2e.test_pipelines.sources import e2e_mock
 
 
@@ -45,7 +45,9 @@ def e2e_auth_flatten(records: Records, runtime_params: AuthoringParams) -> Recor
 
 
 @transformation(per_record=True)
-def e2e_auth_each(record: Record, runtime_params: AuthoringParams) -> Union[Record, List[Record], None]:
+def e2e_auth_each(
+    record: Record, runtime_params: AuthoringParams
+) -> Union[Record, List[Record], None]:
     """Plain per-record ``def``: every return the contract allows."""
     if record["id"] % 5 == 0:
         raise SkipRecord("multiple of five")
@@ -81,7 +83,7 @@ def e2e_auth_drop_first_job(records: Records, runtime_params: AuthoringParams) -
 @destination(per_record=True)
 def e2e_auth_by_parity(record: Record, runtime_params: AuthoringParams) -> Any:
     """Routes each record by parity: two destinations per job."""
-    return gap_destination(runtime_params["run"], "even" if record["id"] % 2 == 0 else "odd")
+    return gap_request(runtime_params["run"], "even" if record["id"] % 2 == 0 else "odd")
 
 
 class E2EAuthoringApiPipeline(AbstractPipeline[AuthoringParams]):

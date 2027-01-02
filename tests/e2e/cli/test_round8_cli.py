@@ -123,7 +123,7 @@ class R8Fixture(AbstractPipeline[R8FixtureParams]):
         return api_destination(
             url=f"{os.environ['WEBHOOK_URL']}/gaps/{run}/r8fx?apikey=R8-APIKEY-CANARY",
             headers={"Cookie": "sid=R8-COOKIE-CANARY", "X-R8": "ok"},
-            per_record=True,
+            body=records[0],
         )
 """
 

@@ -43,6 +43,7 @@ optional records chose may fail without failing the job: the failure is logged a
 counted (``failed_optional``, ``destinations_failed_optional`` in the job's stats).
 """
 
+import copy
 import inspect
 import json
 import threading
@@ -182,11 +183,13 @@ class RecordDestination(BaseDestination):
         ``define_destination`` (built once, in ``__init__``) used to carry its groups,
         its routed records and its ``failed_optional`` into the next job."""
         self._groups: List[BaseDestination] = []
-        self._group_by_key: Dict[str, int] = {}
+        self._index_of: Dict[int, int] = {}  # a group's id() -> its place in _groups
+        # The number: destinations of one record that differ only in what is its own.
+        self._group_by_key: Dict[Tuple[str, int], int] = {}
         self._named_in_keys: List[List[Any]] = []
         # A fan-out returns the same destinations for every record: each is looked into once.
-        # The destination is kept with its index, or its address could be another one's.
-        self._index_of: Dict[int, Tuple[BaseDestination, int]] = {}
+        # The destination is kept with its key, or its address could be another one's.
+        self._key_of: Dict[Tuple[int, bool], Tuple[BaseDestination, str]] = {}
         # A group is required as soon as one record chose it without optional=.
         self._group_required: List[bool] = []
         self._groups_of_record: Dict[int, List[int]] = {}
@@ -242,6 +245,10 @@ class RecordDestination(BaseDestination):
         except KeyError:
             raise KeyError(f"record_destination {self.name!r}: record was not routed") from None
 
+    def requires(self, destination: BaseDestination) -> bool:
+        """Whether the job fails when this one of :attr:`destinations` does."""
+        return self._group_required[self._index_of[id(destination)]]
+
     def keep_only(self, record: Any, destinations: Sequence[BaseDestination]) -> None:
         """Send ``record`` only to these of its destinations (content dedup: the others
         already have it)."""
@@ -269,8 +276,9 @@ class RecordDestination(BaseDestination):
                 count_skip_reason(skip_reasons, result.reason)
                 continue
             groups: List[int] = []
-            for destination, optional in result:
-                index = self._group_index(destination, optional)
+            # What the record requires first: an optional request equal to it is the same one.
+            for destination, optional in sorted(result, key=lambda target: target[1]):
+                index = self._group_index(record, destination, optional)
                 if index not in groups:
                     groups.append(index)
             self._groups_of_record[id(record)] = groups
@@ -347,17 +355,19 @@ class RecordDestination(BaseDestination):
         """Say once when every record got a destination of its own.
 
         Shared connections keep that fast, but it usually means a per-record value
-        (an id in an f-string URL, a body) went into the destination's config, where
-        it is not URL-encoded and makes every record a destination of its own.
+        (an id in an f-string URL) went into the destination's config, where it is not
+        URL-encoded. A ``body`` of each record's own makes no destination of its own.
         """
         if routed < ADVICE_MIN_RECORDS or len(self._groups) < routed:
             return
         if self.name in _advised:
             return
+        if len({self._key(d, shared=True) for d in self._groups}) < routed:
+            return  # optional ones apart only by their body
         _advised.add(self.name)
         logger.warning(
             "%s built a destination per record (%d/%d): put per-record values in "
-            "templates — api_destination(url='.../{id}', per_record=True), "
+            "templates — api_destination(url='.../{id}'), "
             "headers={'X': '{field}'}, kafka_destination(key='{field}') — so records "
             "share a destination and values are encoded",
             self.name,
@@ -373,7 +383,7 @@ class RecordDestination(BaseDestination):
         if isinstance(produced, RecordDestination):
             fixed = produced.fixed_targets()
             if fixed is not None:  # fan_out(...): the same targets for this record
-                return fixed
+                return [(d.for_each_record(), optional) for d, optional in fixed]
             raise RecordDestinationError(
                 f"record_destination {self.name!r} returned {kind} for record "
                 f"{index + 1} of {total}, which chooses destinations per record itself; "
@@ -383,9 +393,9 @@ class RecordDestination(BaseDestination):
         if isinstance(produced, (list, tuple)) and produced:
             items = cast(Sequence[Any], produced)
             if all(is_routable(d) for d in items):
-                return [(cast(BaseDestination, d), False) for d in items]
+                return [(cast(BaseDestination, d).for_each_record(), False) for d in items]
         elif is_routable(produced):
-            return [(cast(BaseDestination, produced), False)]
+            return [(cast(BaseDestination, produced).for_each_record(), False)]
         raise RecordDestinationError(
             f"record_destination {self.name!r} returned {kind} for "
             f"record {index + 1} of {total}; expected a destination such as "
@@ -393,34 +403,58 @@ class RecordDestination(BaseDestination):
             "Filter records in a transformation, not here."
         )
 
-    def _group_index(self, destination: BaseDestination, optional: bool = False) -> int:
-        seen = self._index_of.get(id(destination))
-        if seen is not None:
-            if not optional:
-                self._group_required[seen[1]] = True
-            return seen[1]
-        named: List[Any] = []
-        key = _group_key(destination, named)
+    def _group_index(self, record: Any, destination: BaseDestination, optional: bool) -> int:
+        """The group ``record`` joins for ``destination``: an equal one's, or a new one."""
+        own = {name: destination.config[name] for name in destination.of_each_record}
+        nth = 0
+        while (
+            own
+            and (index := self._group_by_key.get((self._key(destination, True), nth))) is not None
+        ):
+            held = cast(Dict[int, Dict[str, Any]], self._groups[index].own_config)
+            # One that may fail alone only joins what this record requires already: with the
+            # others' requests, its failure would be the job's, or stop theirs.
+            if _same(held.get(id(record), own if not optional else None), own):
+                held[id(record)] = own
+                return index
+            nth += 1  # this record goes there already, with something else of its own
+        shared = bool(own) and not optional
+        key = self._key(destination, shared), nth if shared else 0
         index = self._group_by_key.get(key)
-        if index is None:
-            index = len(self._groups)
-            destination.connection_pool = self._pool
-            destination.request_budget = self._budget
-            self._groups.append(destination)
+        if index is not None:
+            if not optional:
+                self._group_required[index] = True
+            return index
+        if shared:
+            # Not the author's object: another job may be sending with it right now.
+            destination = copy.copy(destination)
+            destination.own_config = {id(record): own}
+        destination.connection_pool = self._pool
+        destination.request_budget = self._budget
+        self._index_of[id(destination)] = len(self._groups)
+        self._groups.append(destination)
+        self._group_required.append(not optional)
+        self._group_by_key[key] = len(self._groups) - 1
+        return len(self._groups) - 1
+
+    def _key(self, destination: BaseDestination, shared: bool) -> str:
+        """Its group's key; ``shared``: without what is one record's own."""
+        known = self._key_of.get((id(destination), shared))
+        if known is None:
+            named: List[Any] = []
+            known = destination, _group_key(destination, named, shared)
+            self._key_of[id(destination), shared] = known
             self._named_in_keys.append(named)
-            self._group_required.append(not optional)
-            self._group_by_key[key] = index
-        elif not optional:
-            self._group_required[index] = True
-        self._index_of[id(destination)] = (destination, index)
-        return index
+        return known[1]
 
     def _buckets(self, records: List[Any]) -> List[Tuple[int, List[Any]]]:
-        by_group: Dict[int, List[Any]] = {}
-        for record in records:
+        by_group: Dict[int, List[int]] = {}
+        for position, record in enumerate(records):
             for index in self._groups_of_record[id(record)]:
-                by_group.setdefault(index, []).append(record)
-        return sorted(by_group.items())
+                by_group.setdefault(index, []).append(position)
+        for index, positions in by_group.items():
+            self._groups[index].records_at = (positions, len(records))
+        return [(index, [records[p] for p in at]) for index, at in sorted(by_group.items())]
 
     async def _send_groups(
         self, records: List[Any], metadata: Optional[Dict[str, Any]], retry: bool
@@ -462,7 +496,7 @@ class RecordDestination(BaseDestination):
 
     def failed_alone(self, destination: BaseDestination, exc: Exception, records: int) -> bool:
         """Record the failure of a group if it is optional; False if it fails the job."""
-        if self._group_required[self._group_index(destination, optional=True)]:
+        if self.requires(destination):
             return False
         self._optional_failed(destination, exc, records)
         return True
@@ -528,9 +562,11 @@ class RecordDestination(BaseDestination):
             self._groups[index].check_record_rate()
 
     def check_records(self, records: List[Any]) -> None:
-        """Each required group's; an optional one that refuses fails alone, in its send."""
-        for index, batch in self._buckets(records):
-            if self._group_required[index]:
+        """Each required group's; an optional one that refuses fails alone, in its send. So
+        does the only one: nothing else is written before it."""
+        buckets = self._buckets(records)
+        for index, batch in buckets:
+            if len(buckets) > 1 and self._group_required[index]:
                 self._groups[index].check_records(batch)
 
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
@@ -624,21 +660,36 @@ def is_routable(destination: Any) -> bool:
     )
 
 
-def _group_key(destination: BaseDestination, named: Optional[List[Any]] = None) -> str:
+def _group_key(
+    destination: BaseDestination, named: Optional[List[Any]] = None, shared: bool = False
+) -> str:
     """Destinations with equal keys are the same place, reached the same way.
 
     Everything the instance holds counts, not only ``config``: a ``headers=`` function, an
     ``ssl_context`` or a custom destination's own attribute is where a record goes, or with
     whose credentials. Merging by ``config`` sent a tenant's records with another's token.
     ``named`` collects the objects the key names by their address, to be kept with it.
+    ``shared``: without what is one record's own (``of_each_record``).
     """
     state = {k: v for k, v in vars(destination).items() if k not in _SET_BY_THE_GROUP}
+    if shared:
+        own = destination.of_each_record
+        state["config"] = {k: v for k, v in destination.config.items() if k not in own}
     state["retry_config"] = repr(destination.retry_config)
     return json.dumps(_Parts([] if named is None else named).of([type(destination), state]))
 
 
+def _same(one: Any, other: Any) -> bool:
+    """Equal as what is sent: ``True`` is not ``1``."""
+    if one is other:
+        return True
+    return json.dumps(_Parts([]).of(one)) == json.dumps(_Parts([]).of(other))
+
+
 # What joining a group sets on the destination: not part of what it is.
-_SET_BY_THE_GROUP = frozenset({"connection_pool", "request_budget", "_used_pool", "_own_pool"})
+_SET_BY_THE_GROUP = frozenset(
+    {"connection_pool", "request_budget", "records_at", "own_config", "_used_pool", "_own_pool"}
+)
 
 
 # A shared table a function reads is compared as an object, not by content, from this size:

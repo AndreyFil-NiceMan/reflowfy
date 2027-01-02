@@ -74,6 +74,11 @@ def cli_r32g_route(record: Dict[str, Any], runtime_params: Dict[str, Any]) -> An
 
 
 @destination(per_record=True)
+def cli_r32g_each(record: Any, runtime_params: Any, *, url: str, method: str) -> Any:
+    return api_destination(url=url, method=method)
+
+
+@destination(per_record=True)
 def cli_r32g_route_none(record: Dict[str, Any], runtime_params: Dict[str, Any]) -> Any:
     return None
 
@@ -92,12 +97,12 @@ class R32gCli(AbstractPipeline[R32gParams]):
         scenario = runtime_params.get("scenario", "ok")
         run = runtime_params["run"]
         if scenario == "api404":
-            return api_destination(url=f"{BASE}/r32g-nowhere/{run}/{{data.id}}", per_record=True)
+            return cli_r32g_each(url=f"{BASE}/r32g-nowhere/{run}/{{data.id}}", method="POST")
         if scenario == "route_fails":
             return cli_r32g_route
         if scenario == "route_none":
             return cli_r32g_route_none
-        return api_destination(url=f"{BASE}/items/{run}/{{data.id}}", method="PUT", per_record=True)
+        return cli_r32g_each(url=f"{BASE}/items/{run}/{{data.id}}", method="PUT")
 
 
 class R32gChild(PushPipeline[R32gChildParams]):
@@ -108,7 +113,7 @@ class R32gChild(PushPipeline[R32gChildParams]):
 
     def define_destination(self, records: List[Any], runtime_params: R32gChildParams) -> Any:
         run = runtime_params["run"]
-        return api_destination(url=f"{BASE}/items/{run}/{{id}}", method="PUT", per_record=True)
+        return cli_r32g_each(url=f"{BASE}/items/{run}/{{id}}", method="PUT")
 """.replace("@WEBHOOK@", WEBHOOK)
 
 FOLLOW_NOTE = "Pipelines it starts run at the call;"

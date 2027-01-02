@@ -39,6 +39,7 @@ from reflowfy import (
     pipeline_destination,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 MOCK_BASE = os.getenv("MOCK_HTTP_URL", "http://reflofy-e2e-mock-http:8091/webhook").rsplit(
     "/webhook", 1
@@ -71,7 +72,7 @@ def router(record: Record, runtime_params: TracesParams) -> BaseDestination:
     if record["n"] == 0:
         raise KeyError("secret-value")
     url = f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}/wide-{record['n']}"
-    return api_destination(url=url, per_record=True, retry_config=QUICK)
+    return api_destination(url=url, retry_config=QUICK)
 
 
 @transformation("e2e_traces_check", per_record=True, concurrency=1, on_error="skip", retry=QUICK)
@@ -133,11 +134,11 @@ class TracesPipeline(AbstractPipeline[TracesParams]):
         if runtime_params.get("number") == runtime_params.get("lost_job"):
             raise ValueError("no destination for this job")
         if runtime_params.get("number") == runtime_params.get("sick_job"):
-            return api_destination(url="http://localhost:9/nobody", per_record=True)
+            return each_record(api_destination(url="http://localhost:9/nobody"))
         gaps = f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}"
-        main = api_destination(url=f"{gaps}/main", per_record=True, retry_config=QUICK)
-        down = api_destination(
-            url=f"{gaps}/down", params={"status": "503"}, per_record=True, retry_config=QUICK
+        main = each_record(api_destination(url=f"{gaps}/main", retry_config=QUICK))
+        down = each_record(
+            api_destination(url=f"{gaps}/down", params={"status": "503"}, retry_config=QUICK)
         )
         if runtime_params.get("number") != runtime_params.get("slow_job"):
             return fan_out(main, down, optional=[down])

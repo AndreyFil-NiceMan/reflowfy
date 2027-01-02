@@ -42,6 +42,7 @@ from reflowfy import (
     sql_source,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 FAST_RETRY = RetryConfig(max_attempts=3, min_wait_seconds=0.1, max_wait_seconds=1, multiplier=1)
@@ -54,11 +55,12 @@ def _sink(params: Any) -> str:
 def _per_record(params: Any, key: str = "id") -> Any:
     """One ``PUT /record/<run>/<id>`` per record, the record as the body. ``key`` is the
     record's id field (``data.id`` for a source's rows, which come as ``{"data": row}``)."""
-    return api_destination(
-        url=f"{_sink(params)}/record/{params['run']}/{{{key}}}",
-        method="PUT",
-        per_record=True,
-        retry_config=FAST_RETRY,
+    return each_record(
+        api_destination(
+            url=f"{_sink(params)}/record/{params['run']}/{{{key}}}",
+            method="PUT",
+            retry_config=FAST_RETRY,
+        )
     )
 
 
@@ -148,11 +150,12 @@ class DistR7Unreachable(AbstractPipeline[DistR7Params]):
 
     def define_destination(self, records: List[Any], runtime_params: DistR7Params) -> Any:
         host = httpx.URL(_sink(runtime_params)).host
-        return api_destination(
-            url=f"http://r7user:r7secret@{host}:1/r7/private/{{id}}?token=r7tok",
-            per_record=True,
-            health_check_enabled=runtime_params.get("scenario") == "health",
-            retry_config=FAST_RETRY,
+        return each_record(
+            api_destination(
+                url=f"http://r7user:r7secret@{host}:1/r7/private/{{id}}?token=r7tok",
+                health_check_enabled=runtime_params.get("scenario") == "health",
+                retry_config=FAST_RETRY,
+            )
         )
 
 

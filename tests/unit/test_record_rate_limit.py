@@ -647,7 +647,7 @@ def test_each_built_in_destination_says_how_it_is_paced() -> None:
     assert KafkaDestination.record_pacing == "slices"
     assert ConsoleDestination.record_pacing == "slices"
     assert PipelineDestination.record_pacing == "none"
-    assert ApiDestination(url="http://x/y", per_record=True).record_pacing == "per_request"
+    assert ApiDestination(url="http://x/y").for_each_record().record_pacing == "per_request"
     assert ApiDestination(url="http://x/y").record_pacing == "refuse"
 
 
@@ -658,7 +658,7 @@ async def test_a_batch_api_destination_is_refused_under_a_record_limit() -> None
 
 
 async def test_a_per_record_api_destination_pays_each_request_once(monkeypatch) -> None:
-    dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
+    dest = ApiDestination(url="http://x/items", retry_config=_NO_WAIT).for_each_record()
     calls: List[Any] = []
 
     async def request(built: Any) -> None:
@@ -1582,7 +1582,7 @@ async def test_progress_reports_actual_sends_at_five_per_minute(caplog):
 async def test_api_progress_only_after_success(monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     records = [{"id": 1}, {"id": 2}]
-    dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
+    dest = ApiDestination(url="http://x/items", retry_config=_NO_WAIT).for_each_record()
     dest.request_budget = RequestBudget(1)
     attempts = []
 
@@ -1628,7 +1628,7 @@ async def test_worker_hook_sees_success_and_cannot_retry_a_write(
 async def test_hook_skips_failed_requests_and_does_not_leak(monkeypatch):
     observed = []
     attempts = []
-    dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
+    dest = ApiDestination(url="http://x/items", retry_config=_NO_WAIT).for_each_record()
     dest.request_budget = RequestBudget(1)
 
     async def request(built):
@@ -1701,8 +1701,8 @@ async def test_first_failure_interrupts_pending_payments_but_drains_active_reque
         finished.append(body)
 
     dest = ApiDestination(
-        url="http://example.test", per_record=True, retry_config=RetryConfig(max_attempts=1)
-    )
+        url="http://example.test", retry_config=RetryConfig(max_attempts=1)
+    ).for_each_record()
     dest.request_budget = RequestBudget(4)
     monkeypatch.setattr(dest, "_request", request)
     with record_rate_scope(Slow()), pytest.raises(DestinationError):

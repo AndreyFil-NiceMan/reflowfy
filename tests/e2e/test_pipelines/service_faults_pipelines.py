@@ -44,6 +44,7 @@ from reflowfy import (
 from reflowfy.core.abstract_pipeline import ScheduledRun
 from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.observability.logging import get_logger
+from tests.e2e.test_pipelines.each_record import each_record
 from tests.e2e.test_pipelines.silent_faults_pipelines import (
     KAFKA_SERVERS,
     KAFKA_TOPIC,
@@ -119,7 +120,7 @@ class E2EServiceSend(PushPipeline[ServiceParams]):
             "failing": {},
         }[how]
         url = "{id}?flag={ok}&status={status}&delay={delay}" if how == "failing" else "{id}?v={ok}"
-        return _to(runtime_params, url, method="PUT", per_record=True, **options)
+        return each_record(_to(runtime_params, url, method="PUT", **options))
 
 
 # ----- steps --------------------------------------------------------------------------------------
@@ -345,7 +346,7 @@ class E2EServiceSources(AbstractPipeline[ServiceSourceParams]):
 def e2e_service_router(record: Any, runtime_params: ServiceParams) -> Any:
     run = runtime_params.get("run", "x")
     start_pipeline("e2e_fault_child", records=[record], params={"run": run})
-    return _to(runtime_params, "{id}", method="PUT", per_record=True)
+    return _to(runtime_params, "{id}", method="PUT")
 
 
 @destination(per_record=True)
@@ -353,7 +354,7 @@ def e2e_service_picky(record: Any, runtime_params: ServiceParams) -> Any:
     if record["id"].endswith("-0" if runtime_params.get("how") == "lost" else "-12"):
         raise SkipRecord("not wanted")
     # Two places for each record: a slice holds half the records the routing was asked about.
-    return [_to(runtime_params, to, method="PUT", per_record=True) for to in ("{id}", "copy-{id}")]
+    return [_to(runtime_params, to, method="PUT") for to in ("{id}", "copy-{id}")]
 
 
 class E2EServiceParked(PushPipeline[ServiceParams]):
@@ -386,8 +387,10 @@ class E2EServiceParked(PushPipeline[ServiceParams]):
             fail_once(cast(Any, runtime_params), "second slice")
         if how == "refused":  # the record whose first tries the server refuses says how many
             asked = {"fail_first": "{refusals}"}
-            return _to(runtime_params, "{id}", method="PUT", per_record=True, params=asked)
-        return _to(runtime_params, "{id}", method="PUT", per_record=True)
+            return each_record(_to(runtime_params, "{id}", method="PUT", params=asked))
+        if how == "urgent":  # asked again after duplicates were dropped: not so for a decorated one
+            return _to(runtime_params, "{id}", method="PUT").for_each_record()
+        return each_record(_to(runtime_params, "{id}", method="PUT"))
 
 
 @transformation(per_record=True)
@@ -421,7 +424,7 @@ class E2EServiceWindowed(PushPipeline[ServiceParams]):
             return e2e_service_picky
         run = runtime_params.get("run", "x")
         start_pipeline("e2e_fault_child", records=records, params={"run": run})
-        return _to(runtime_params, "{id}", method="PUT", per_record=True)
+        return each_record(_to(runtime_params, "{id}", method="PUT"))
 
 
 # ----- parameters and schedules -------------------------------------------------------------------

@@ -32,6 +32,7 @@ from aiokafka import AIOKafkaConsumer
 from tests.e2e.conftest import SQL_CONNECTION_URL
 from tests.e2e.polling import POLL_INTERVAL
 from tests.e2e.received_traces import attribute, job_traces, root
+from tests.e2e.test_pipelines.each_record import each_record
 
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
 API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
@@ -639,12 +640,13 @@ class TestReflowfyTest:
         from tests.e2e.test_pipelines.record_rate_pipeline import MOCK_BASE_URL, TOKEN
 
         def to(run: str) -> Any:
-            return api_destination(
-                url=f"{MOCK_BASE_URL}/items/{run}/{{id}}",
-                method="PUT",
-                auth_type="bearer",
-                auth_token=TOKEN,
-                per_record=True,
+            return each_record(
+                api_destination(
+                    url=f"{MOCK_BASE_URL}/items/{run}/{{id}}",
+                    method="PUT",
+                    auth_type="bearer",
+                    auth_token=TOKEN,
+                )
             )
 
         class PreviewBoth(PushPipeline[RuntimeParams]):

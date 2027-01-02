@@ -63,7 +63,7 @@ from typing import Any, List
 
 from typing_extensions import NotRequired
 
-from reflowfy import PushPipeline, RuntimeParams, api_destination
+from reflowfy import PushPipeline, RuntimeParams, api_destination, destination
 
 
 class R7PushParams(RuntimeParams, total=False):
@@ -79,9 +79,12 @@ class R7Pushed(PushPipeline[R7PushParams]):
 
     def define_destination(self, records: List[Any], runtime_params: R7PushParams) -> Any:
         run = runtime_params.get("run", "x")
-        return api_destination(
-            url=f"{os.environ['WEBHOOK_URL']}/gaps/{run}/r7push", per_record=True
-        )
+
+        @destination(per_record=True)
+        def each(record: Any, params: Any) -> Any:
+            return api_destination(url=f"{os.environ['WEBHOOK_URL']}/gaps/{run}/r7push")
+
+        return each
 """
 
 
@@ -89,7 +92,7 @@ ALL_FAIL = """
 import os
 from typing import Any, List
 
-from reflowfy import PushPipeline, RuntimeParams, api_destination
+from reflowfy import PushPipeline, RuntimeParams, api_destination, destination
 
 
 class R7AllFail(PushPipeline[RuntimeParams]):
@@ -101,9 +104,11 @@ class R7AllFail(PushPipeline[RuntimeParams]):
 
     def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
         # No pushed record has a "tenant": every job fails before its request.
-        return api_destination(
-            url=f"{os.environ['WEBHOOK_URL']}/gaps/r7-all-fail/{{tenant}}", per_record=True
-        )
+        @destination(per_record=True)
+        def each(record: Any, params: Any) -> Any:
+            return api_destination(url=f"{os.environ['WEBHOOK_URL']}/gaps/r7-all-fail/{{tenant}}")
+
+        return each
 """
 
 

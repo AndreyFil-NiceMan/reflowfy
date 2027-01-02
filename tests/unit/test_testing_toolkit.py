@@ -78,7 +78,7 @@ class Orders(AbstractPipeline[OrderParams]):
         return [drop_small(), add_tax()]
 
     def define_destination(self, records: List[Any], runtime_params: OrderParams) -> Any:
-        return api_destination(url="https://billing.internal/orders", per_record=True)
+        return api_destination(url="https://billing.internal/orders").for_each_record()
 
 
 class TestRunPipeline:

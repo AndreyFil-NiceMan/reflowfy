@@ -114,8 +114,8 @@ async def test_a_session_cookie_never_reaches_another_records_request() -> None:
     async with Server(login) as server, loop_pool_scope():
         for tenant in ("A", "B"):  # two jobs, one pooled client
             dest = api_destination(
-                url=server.url, per_record=True, headers={"Authorization": "{tenant}"}
-            )
+                url=server.url, headers={"Authorization": "{tenant}"}
+            ).for_each_record()
             await dest.send_with_retry([{"tenant": tenant}] * 3)
             await dest.close()
         assert len(loop_pool() or ()) == 1
@@ -159,7 +159,7 @@ async def test_a_2xx_with_a_broken_body_is_written_once(
     kind: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     async with Server(broken_body(kind, 200)) as server:
-        dest = api_destination(url=server.url, per_record=True, timeout=0.3, retry_config=NO_WAIT)
+        dest = api_destination(url=server.url, timeout=0.3, retry_config=NO_WAIT).for_each_record()
         with caplog.at_level(logging.WARNING):
             await dest.send_with_retry([{"id": i} for i in range(3)])
         await dest.close()
@@ -282,10 +282,10 @@ async def test_the_first_job_does_not_size_the_client_for_later_ones() -> None:
         reply(writer)
 
     async with Server(hold) as server, loop_pool_scope():
-        first = api_destination(url=server.url, per_record=True)
+        first = api_destination(url=server.url).for_each_record()
         await first.send([{"id": "first"}])
         await first.close()
-        dest = api_destination(url=server.url, per_record=True)
+        dest = api_destination(url=server.url).for_each_record()
         dest.request_budget = RequestBudget(120)
         sending = asyncio.ensure_future(dest.send([{"id": i} for i in range(120)]))
         for _ in range(500):  # all 120 must be open together: httpx's cap was 100
@@ -312,7 +312,7 @@ async def test_sending_a_record_does_not_search_the_disk_for_a_module(
             searched.append(name)
 
     async with Server(ok) as server, loop_pool_scope():
-        dest = api_destination(url=server.url, per_record=True)
+        dest = api_destination(url=server.url).for_each_record()
         await dest.send_with_retry([{"id": 0}])  # what is imported once, on first use
         monkeypatch.setattr(sys, "meta_path", [Spy, *sys.meta_path])
         await dest.send_with_retry([{"id": n} for n in range(1, 21)])
@@ -339,7 +339,7 @@ def failing(statuses: Dict[int, List[int]], head: str = "") -> Answer:
 
 async def test_each_request_has_its_own_attempts(caplog: pytest.LogCaptureFixture) -> None:
     async with Server(failing({i: [503] for i in range(0, 100, 10)})) as server:
-        dest = api_destination(url=server.url, per_record=True, retry_config=NO_WAIT)
+        dest = api_destination(url=server.url, retry_config=NO_WAIT).for_each_record()
         with caplog.at_level(logging.INFO), count_retries() as retries:
             await dest.send_with_retry([{"id": i} for i in range(100)])
         await dest.close()
@@ -353,7 +353,7 @@ async def test_each_request_has_its_own_attempts(caplog: pytest.LogCaptureFixtur
 
 async def test_a_request_that_fails_every_attempt_fails_the_job_once() -> None:
     async with Server(failing({2: [503] * 9})) as server:
-        dest = api_destination(url=server.url, per_record=True, retry_config=NO_WAIT)
+        dest = api_destination(url=server.url, retry_config=NO_WAIT).for_each_record()
         dest.request_budget = RequestBudget(1)
         with pytest.raises(DestinationError, match="record 3 of 5: HTTP 503"):
             await dest.send_with_retry([{"id": i} for i in range(5)])
@@ -363,7 +363,7 @@ async def test_a_request_that_fails_every_attempt_fails_the_job_once() -> None:
 
 async def test_a_failure_stops_the_requests_waiting_for_a_retry() -> None:
     async with Server(failing({0: [503], 1: [404]}, "retry-after: 60\r\n")) as server:
-        dest = api_destination(url=server.url, per_record=True)
+        dest = api_destination(url=server.url).for_each_record()
         with pytest.raises(PermanentDestinationError, match="record 2 of 2: HTTP 404"):
             await asyncio.wait_for(dest.send_with_retry([{"id": 0}, {"id": 1}]), 5)
         await dest.close()
@@ -379,7 +379,7 @@ async def test_cancelling_the_send_cancels_its_requests() -> None:
         await asyncio.sleep(30)
 
     async with Server(hold) as server:
-        dest = api_destination(url=server.url, per_record=True)
+        dest = api_destination(url=server.url).for_each_record()
         send = asyncio.create_task(dest.send_with_retry([{"id": 1}, {"id": 2}]))
         await asyncio.wait_for(both_arrived.wait(), 10)
         send.cancel()
@@ -399,7 +399,7 @@ async def test_a_retried_request_pays_its_token_once() -> None:
             paid.append(n)
 
     async with Server(failing({1: [503, 503]})) as server:
-        dest = api_destination(url=server.url, per_record=True, retry_config=NO_WAIT)
+        dest = api_destination(url=server.url, retry_config=NO_WAIT).for_each_record()
         with record_rate_scope(cast(Any, Pacer())):
             await dest.send_with_retry([{"id": 1}, {"id": 2}])
         await dest.close()
@@ -417,7 +417,7 @@ async def test_a_subclass_that_fails_itself_is_still_retried() -> None:
                 raise DestinationError("flaky", "after the writes")
 
     async with Server(ok) as server:
-        dest = Flaky(url=server.url, per_record=True, retry_config=NO_WAIT)
+        dest = Flaky(url=server.url, retry_config=NO_WAIT).for_each_record()
         await dest.send_with_retry([{"id": 1}])
         await dest.close()
     assert len(calls) == 2 and server.sent() == {1: 1}  # what was written is not sent again
@@ -437,7 +437,7 @@ async def test_a_subclass_that_fails_itself_is_still_retried() -> None:
 )
 async def test_a_record_that_is_not_json_fails_before_any_request(bad: Any, problem: str) -> None:
     async with Server(ok) as server:
-        dest = api_destination(url=server.url, per_record=True, retry_config=NO_WAIT)
+        dest = api_destination(url=server.url, retry_config=NO_WAIT).for_each_record()
         records = [{"id": 1}, {"id": 2, "v": bad}]
         message = f"record 2 of 2 is not JSON serializable: {problem}"
         with pytest.raises(ValueError, match=message):
@@ -450,7 +450,7 @@ async def test_a_record_that_is_not_json_fails_before_any_request(bad: Any, prob
 
 async def test_a_text_body_that_cannot_be_encoded_fails_before_any_request() -> None:
     async with Server(ok) as server:
-        dest = api_destination(url=server.url, per_record=True, body_field="text")
+        dest = api_destination(url=server.url, body_field="text").for_each_record()
         await dest.send([{"text": "caf\u00e9"}, {"text": b"raw"}])
         with pytest.raises(ValueError, match="record 2 of 2 is not JSON .*UnicodeEncodeError"):
             await dest.send([{"text": "fine"}, {"text": "\ud800"}])
@@ -461,7 +461,7 @@ async def test_a_text_body_that_cannot_be_encoded_fails_before_any_request() -> 
 
 @pytest.mark.parametrize("url", ["http://h/{id}", "http://h/x?q={id}"])
 def test_a_url_value_that_cannot_be_encoded_is_not_quoted_in_the_error(url: str) -> None:
-    dest = api_destination(url=url, per_record=True, body_field="body")
+    dest = api_destination(url=url, body_field="body").for_each_record()
     with pytest.raises(TemplateError, match=r"\{id\} cannot be encoded on record 1 of 1$"):
         dest.check_messages([{"id": "secret\ud800", "body": 1}])
 
@@ -469,7 +469,7 @@ def test_a_url_value_that_cannot_be_encoded_is_not_quoted_in_the_error(url: str)
 async def test_the_body_is_what_httpx_would_send() -> None:
     async with Server(ok) as server:
         for headers in (None, {"content-type": "application/vnd.x+json"}, {"Content-Type": "{ct}"}):
-            dest = api_destination(url=server.url, per_record=True, headers=headers)
+            dest = api_destination(url=server.url, headers=headers).for_each_record()
             await dest.send([{"é": [1, None], "ct": "text/x"}])
             await dest.close()
     assert {r.body for r in server.requests} == {'{"é":[1,null],"ct":"text/x"}'.encode()}
@@ -487,7 +487,7 @@ async def test_messages_are_built_off_the_event_loop(monkeypatch: pytest.MonkeyP
         threads.append(threading.get_ident())
 
     async with Server(ok) as server:
-        dest = api_destination(url=server.url, per_record=True, headers=headers)
+        dest = api_destination(url=server.url, headers=headers).for_each_record()
         await dest.send([{"id": 1}])
         await dest.close()
     producer = install_producer(monkeypatch)
@@ -594,7 +594,7 @@ def test_the_backoff_of_a_very_late_attempt_is_its_cap() -> None:
 async def test_a_host_known_only_per_record_is_not_probed(
     url: str, skipped: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    dest = api_destination(url=url, per_record=True)
+    dest = api_destination(url=url).for_each_record()
     monkeypatch.setattr(dest, "_probe", lambda: asyncio.sleep(0, result=False))
     dest.health_retry_delay = 0
     assert await dest.health_check() is skipped
@@ -602,7 +602,7 @@ async def test_a_host_known_only_per_record_is_not_probed(
 
 async def test_a_placeholder_in_the_host_is_filled_and_sent() -> None:
     async with Server(ok) as server:
-        dest = api_destination(url="http://127.0.0.{shard}:{port}/in", per_record=True)
+        dest = api_destination(url="http://127.0.0.{shard}:{port}/in").for_each_record()
         assert await dest.health_check()
         await dest.send_with_retry([{"id": 1, "shard": 1, "port": server.port}])
         await dest.close()
@@ -612,7 +612,7 @@ async def test_a_placeholder_in_the_host_is_filled_and_sent() -> None:
 @pytest.mark.parametrize("bad", [None, ".", ".."])
 async def test_a_value_that_would_change_the_path_is_refused(bad: Any) -> None:
     async with Server(ok) as server:
-        dest = api_destination(url=server.url + "/users/{id}/notes", per_record=True)
+        dest = api_destination(url=server.url + "/users/{id}/notes").for_each_record()
         with pytest.raises(TemplateError, match=r"\{id\}.* on record 2 of 2") as info:
             await dest.send_with_retry([{"id": 1}, {"id": bad}])
         await dest.close()
@@ -622,10 +622,10 @@ async def test_a_value_that_would_change_the_path_is_refused(bad: Any) -> None:
 
 async def test_dots_that_do_not_change_the_path_are_sent() -> None:
     async with Server(ok) as server:
-        dest = api_destination(url=server.url + "/v{v}/{id}?q={q}&n={n}", per_record=True)
+        dest = api_destination(url=server.url + "/v{v}/{id}?q={q}&n={n}").for_each_record()
         await dest.send([{"v": ".", "id": "a..b", "q": "..", "n": None}])
         await dest.close()
-        fixed = api_destination(url=server.url + "/a/../{id}", per_record=True)
+        fixed = api_destination(url=server.url + "/a/../{id}").for_each_record()
         await fixed.send([{"id": 1}])  # the pipeline's own dots are its business
         await fixed.close()
     assert [r.path for r in server.requests] == ["/v./a..b?q=..&n=", "/1"]
@@ -641,7 +641,7 @@ async def test_a_failed_send_drops_the_cached_healthy_result() -> None:
             reply(writer, body=b"")
 
     async with Server(answer) as server, loop_pool_scope() as pool:
-        dest = api_destination(url=server.url, per_record=True, retry_config=NO_WAIT)
+        dest = api_destination(url=server.url, retry_config=NO_WAIT).for_each_record()
         dest.health_retry_delay = 0
         assert await dest.health_check()
         client = await dest._connection()
@@ -677,13 +677,13 @@ async def test_a_none_kafka_key_is_no_key(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_an_empty_id_in_the_path_is_refused() -> None:
-    destination = api_destination(url="http://h/users/{id}", per_record=True)
+    destination = api_destination(url="http://h/users/{id}").for_each_record()
     with pytest.raises(ValueError, match="is empty"):
         destination._build_requests([{"id": ""}])
 
 
 async def test_large_bodies_are_not_held_encoded_until_the_job_ends() -> None:
-    destination = api_destination(url="http://h/", per_record=True, body_field="text")
+    destination = api_destination(url="http://h/", body_field="text").for_each_record()
     rows = [{"text": {"v": "x" * 100_000}}, {"text": {"v": "y"}}, {"text": b"z" * 100_000}]
     large, small, raw = [r.body for r in destination._build_requests(rows)]
     assert large.content is None and small.content == b'{"v":"y"}'

@@ -365,7 +365,7 @@ async def test_after_a_failure_a_request_on_the_wire_is_not_retried():
         await asyncio.sleep(0.2)  # still on the wire when the 404 comes
         return httpx.Response(503, headers={"Retry-After": "30"})
 
-    dest = api_destination("http://x/", per_record=True)
+    dest = api_destination("http://x/").for_each_record()
     dest._open = AsyncMock(return_value=httpx.AsyncClient(transport=httpx.MockTransport(answer)))
     async with asyncio.timeout(5) if sys.version_info >= (3, 11) else _nothing():
         with pytest.raises(PermanentDestinationError, match="record 1 of 2: HTTP 404"):
@@ -385,10 +385,9 @@ class _nothing:
 async def test_values_are_written_as_query_text_not_as_python():
     dest = api_destination(
         "http://x/{ok}?t={ok}&n={no}",
-        per_record=True,
         params={"q": "is:{ok}", "whole": "{ok}"},
         headers={"X-Ok": "{ok}", "X-No": "{no}"},
-    )
+    ).for_each_record()
     (request,) = await _sent(dest, [{"ok": True, "no": None}])
     assert request.url.path == "/true"
     assert request.url.query == b"t=true&n=&q=is%3Atrue&whole=true"
@@ -406,7 +405,7 @@ async def test_values_are_written_as_query_text_not_as_python():
     ],
 )
 async def test_a_dict_has_no_text_in_a_url_or_a_header(options: Dict[str, Any]):
-    dest = api_destination(per_record=True, **options)
+    dest = api_destination(**options).for_each_record()
     record = {"v": {"secret": 1}, "own": {"filter": {"secret": 1}}}
     with pytest.raises(ValueError, match="is a dict") as error:
         await dest.send([record])
@@ -419,7 +418,7 @@ async def test_a_dict_has_no_text_in_a_url_or_a_header(options: Dict[str, Any]):
 
 
 async def test_a_redirect_is_not_retried_and_says_so():
-    dest = api_destination("http://x/", per_record=True)
+    dest = api_destination("http://x/").for_each_record()
     with pytest.raises(PermanentDestinationError, match="HTTP 301 .*the URL redirects"):
         await _sent(dest, [{"n": 1}], status=301)
 

@@ -48,6 +48,7 @@ from tests.e2e.test_pipelines.framework_gaps_pipelines import (
     gap_url,
 )
 from tests.e2e.test_pipelines.sources import e2e_elastic
+from tests.e2e.test_pipelines.each_record import each_record
 
 MOCK_API_URL = os.getenv("MOCK_API_URL", "http://reflofy-e2e-mock-api:8092")
 KAFKA_BOOTSTRAP_SERVERS = os.getenv(
@@ -202,14 +203,15 @@ class GbApiDest(AbstractPipeline[GbParams]):
                 retry_config=FAST_RETRY,
             )
         if scenario == "no_host":
-            return api_destination(
-                url="http:///e2e-gb/{data.id}", per_record=True, retry_config=FAST_RETRY
+            return each_record(
+                api_destination(url="http:///e2e-gb/{data.id}", retry_config=FAST_RETRY)
             )
-        return api_destination(
-            url=gap_url(run, "pf"),
-            per_record=True,
-            params_field="query",  # a top-level key: these records hold it under "data"
-            retry_config=FAST_RETRY,
+        return each_record(
+            api_destination(
+                url=gap_url(run, "pf"),
+                params_field="query",  # a top-level key: these records hold it under "data"
+                retry_config=FAST_RETRY,
+            )
         )
 
 
@@ -285,7 +287,6 @@ class GbItemsRouter(RecordDestination):
         return api_destination(
             url=f"{self.options['base']}/items/{run}/{{id}}",
             method="PUT",
-            per_record=True,
             params={"delay_ms": "150", "job": run},
             retry_config=FAST_RETRY,
         )

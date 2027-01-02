@@ -48,6 +48,7 @@ from reflowfy import (
     transformation,
 )
 from reflowfy.destinations.kafka import KafkaDestination
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 KAFKA_DOWN_TOPIC = "dist-r8-kafka-down"
@@ -62,11 +63,12 @@ def _sink(params: Any) -> str:
 
 def _per_record(params: Any, run: str) -> Any:
     """One ``PUT /record/<run>/<id>`` per record, the record as the body."""
-    return api_destination(
-        url=f"{_sink(params)}/record/{run}/{{id}}",
-        method="PUT",
-        per_record=True,
-        retry_config=QUICK_RETRY,
+    return each_record(
+        api_destination(
+            url=f"{_sink(params)}/record/{run}/{{id}}",
+            method="PUT",
+            retry_config=QUICK_RETRY,
+        )
     )
 
 
@@ -204,12 +206,13 @@ class DistR8ApiTimeout(AbstractPipeline[DistR8Params]):
 
     def define_destination(self, records: List[Any], runtime_params: DistR8Params) -> Any:
         timeout = cast(float, "bad") if runtime_params.get("scenario") != "ok" else 5.0
-        return api_destination(
-            url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{id}}",
-            method="PUT",
-            per_record=True,
-            timeout=timeout,
-            retry_config=NO_RETRY,
+        return each_record(
+            api_destination(
+                url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{id}}",
+                method="PUT",
+                timeout=timeout,
+                retry_config=NO_RETRY,
+            )
         )
 
 

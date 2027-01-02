@@ -32,7 +32,7 @@ from reflowfy import (
     start_pipeline,
     transformation,
 )
-from tests.e2e.test_pipelines.framework_gaps_pipelines import gap_destination
+from tests.e2e.test_pipelines.framework_gaps_pipelines import gap_destination, gap_request
 
 
 class AcParams(RuntimeParams, total=False):
@@ -134,7 +134,7 @@ class AcDefaults(AbstractPipeline[AcDefaultParams]):
 
 @destination(per_record=True)
 def e2e_ac_route(record: Record, runtime_params: AcRequiredParams) -> Any:
-    return gap_destination(runtime_params["run"], "out")
+    return gap_request(runtime_params["run"], "out")
 
 
 class AcTypedList(AbstractPipeline[AcRequiredParams]):

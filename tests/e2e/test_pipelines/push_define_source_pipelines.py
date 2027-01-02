@@ -30,6 +30,7 @@ from reflowfy import (
     mock_source,
     pipeline_destination,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 ES_URL = os.getenv("ELASTICSEARCH_URL", "http://reflofy-e2e-elasticsearch:9200")
 API_URL = os.getenv("MOCK_API_URL", "http://reflofy-e2e-mock-api:8092")
@@ -51,7 +52,7 @@ class KeyParentParams(KeyParams, total=False):
 
 
 def _sent(params: KeyParams) -> Any:
-    return api_destination(f"{MOCK_BASE}/gaps/{params.get('run', 'x')}/dest", per_record=True)
+    return each_record(api_destination(f"{MOCK_BASE}/gaps/{params.get('run', 'x')}/dest"))
 
 
 class E2EKeyParent(AbstractPipeline[KeyParentParams]):

@@ -17,7 +17,7 @@ paths:
 
 ## Decorators (the authoring surface)
 
-Two decorators, granularity as a keyword (the same word `api_destination(per_record=True)` uses):
+Two decorators, granularity as a keyword (the same word `s3_destination(per_record=True)` uses):
 `@transformation` (batch) / `@transformation(per_record=True)` (`transformations/decorators.py`)
 and `@destination(per_record=True)` (`destinations/decorators.py`). Both work bare or called; the
 name defaults to the function's `__name__` (it is the metric label and must stay unique — the

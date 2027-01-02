@@ -68,6 +68,7 @@ from tests.e2e.test_pipelines.framework_gaps_pipelines import (
     gap_destination,
     gap_url,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 ELASTICSEARCH_URL = os.getenv("ELASTICSEARCH_URL", "http://localhost:9201")
 #: One retry a second later: a failure job_retry would retry shows as retry_count 1.
@@ -329,12 +330,13 @@ class R10OptionalDedup(AbstractPipeline[R10OptionalDedupParams]):
         url = gap_url(run, "opt")
         if runtime_params.get("opt_down"):
             url += "?status=500"
-        optional = api_destination(
-            url=url,
-            per_record=True,
-            retry_config=NO_RETRY,
-            # Where it writes, whatever the URL's ?status: one identity in both runs.
-            dedup_identity={"e2e_r10_optional_dedup": run},
+        optional = each_record(
+            api_destination(
+                url=url,
+                retry_config=NO_RETRY,
+                # Where it writes, whatever the URL's ?status: one identity in both runs.
+                dedup_identity={"e2e_r10_optional_dedup": run},
+            )
         )
         return fan_out(gap_destination(run, "req"), optional, optional=[optional])
 

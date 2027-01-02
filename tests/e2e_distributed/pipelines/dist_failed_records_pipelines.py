@@ -23,6 +23,7 @@ from reflowfy import (
     job,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 
@@ -71,6 +72,6 @@ class DistFailedRecords(AbstractPipeline[DistFailedRecordsParams]):
 
     def define_destination(self, records: Records, runtime_params: DistFailedRecordsParams):
         sink = runtime_params.get("sink_url", SINK)
-        return api_destination(
-            url=f"{sink}/record/{runtime_params['run']}/{{id}}", method="PUT", per_record=True
+        return each_record(
+            api_destination(url=f"{sink}/record/{runtime_params['run']}/{{id}}", method="PUT")
         )

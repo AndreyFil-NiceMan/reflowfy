@@ -1,0 +1,66 @@
+feature = "@destination(per_record=True) alone decides that an api_destination sends each record; body= picks what"
+no_plan = "the user chose it on 2027-01-02: per_record leaves api_destination at once, body=record['x'] works"
+
+[[cover]]
+what = "An api_destination returned from a @destination(per_record=True) function sends one request per record: body= as given, the record when none is given, nothing for body=None, GET and HEAD; equal requests are all sent (issue 394). Records that differ in body= alone go to one destination: no advice to use templates, and one that fails lets the requests on the wire end. An optional one fails for its record alone"
+crosses = "nothing"
+source = ["reflowfy/destinations/api.py", "reflowfy/destinations/record.py", "reflowfy/destinations/base.py"]
+unit = [
+    "tests/unit/test_api_destination.py::TestPerRecord::test_the_decorator_makes_it_one_request_per_record",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_records_that_differ_in_the_body_are_one_destination",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_one_built_once_serves_a_job_and_each_record",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_an_optional_request_fails_for_its_record_alone",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_body_with_body_field_rejected",
+    "tests/unit/test_destination_pool.py::TestDestinationPerRecordAdvice::test_quiet_for_small_jobs_and_grouped_records",
+]
+e2e = [
+    "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_body_is_what_each_record_sends",
+    "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_equal_requests_are_sent_for_every_record",
+    "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_several_requests_for_one_record",
+    "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_query_parameters_of_the_record_stay_out_of_its_body",
+]
+e2e_exempt = {"reflowfy/destinations/api.py:84-84" = "how the default shows in a signature, asked by no service; unit-tested (test_api_destination.py::TestPerRecord::test_one_built_once_serves_a_job_and_each_record)", "reflowfy/destinations/api.py:343-343" = "a typing mistake in an author's call, refused as Python does; unit-tested (test_api_destination.py::TestPerRecord::test_the_removed_parameter_fails_the_job_whatever_on_error_says)", "reflowfy/destinations/api.py:362-362" = "two options that exclude each other; unit-tested (test_api_destination.py::TestPerRecord::test_body_with_body_field_rejected)", "reflowfy/destinations/api.py:398-398" = "asked twice for the copy; unit-tested (test_api_destination.py::TestPerRecord::test_one_built_once_serves_a_job_and_each_record)", "reflowfy/destinations/api.py:414-414" = "the same refusal as body_field=, which the e2e test makes; unit-tested (test_api_destination.py::TestPerRecord::test_what_needs_a_record_is_refused_for_the_whole_job)", "reflowfy/destinations/api.py:652-652" = "check_messages is asked by a dry run only (reflowfy test --dry-run), not by a service; unit-tested (test_check_messages.py)", "reflowfy/core/record_steps.py:319-319" = "the async form of a path the e2e test takes sync; unit-tested (test_api_destination.py::TestPerRecord::test_the_removed_parameter_fails_the_job_whatever_on_error_says)"}
+guards = {"tests/unit/test_api_destination.py::TestPerRecord::test_an_optional_request_fails_for_its_record_alone" = "optional requests failed alone before, and must although bodies now share a destination"}
+[cover.observability]
+none = "the same requests, errors and job stats as per_record=True had; the route step already reports the destinations"
+
+[[cover]]
+what = "What needs a single record (a {field}, body_field, params_field, a headers function) is refused, with what to write, when define_destination returns it for the whole job"
+crosses = "nothing"
+source = ["reflowfy/destinations/api.py", "reflowfy/destinations/fan_out.py"]
+unit = [
+    "tests/unit/test_api_destination.py::TestPerRecord::test_what_needs_a_record_is_refused_for_the_whole_job",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_placeholders_refused_for_the_whole_job",
+]
+e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_without_the_decorator_a_placeholder_fails_the_job"]
+[cover.observability]
+none = "the job fails with the message, as it did when the destination refused it in its constructor"
+
+[[cover]]
+what = "A record whose request cannot be built fails the job with nothing sent, and errors name the record's place in the job, also when each record has a body or a destination of its own"
+crosses = "nothing"
+source = ["reflowfy/destinations/api.py", "reflowfy/destinations/record.py", "reflowfy/destinations/base.py"]
+unit = ["tests/unit/test_api_destination.py::TestPerRecord::test_a_record_that_cannot_be_sent_fails_the_job_with_nothing_sent"]
+e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_a_body_that_is_not_json_fails_with_nothing_sent"]
+[cover.observability]
+none = "the message is the observable part"
+
+[[cover]]
+what = "Duplicate protection: another part of the same records is new work, the same part is not, and records sent before the parameter went keep their hash. Of equal records in a job, one that must arrive goes before one for an optional destination"
+crosses = "nothing"
+source = ["reflowfy/destinations/api.py", "reflowfy/execution/content_dedup.py", "reflowfy/worker/record_claims.py"]
+unit = ["tests/unit/test_record_dedup_worker.py::test_of_equal_records_the_one_that_must_arrive_is_sent", "tests/unit/test_api_destination.py::TestPerRecord::test_records_sent_before_the_upgrade_keep_their_identity"]
+e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_what_is_sent_counts_for_duplicates",
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_hook_that_drops_what_was_not_a_duplicate"]
+guards = {"tests/unit/test_record_dedup_worker.py::test_of_equal_records_the_one_that_must_arrive_is_sent" = "optional and required were one destination before, now two with one hash: the required one must still be sent"}
+[cover.observability]
+none = "duplicate protection already counts and logs the records it drops"
+
+[[cover]]
+what = "api_destination(per_record=True) left in a pipeline fails its jobs with what to write instead, also where on_error='skip' would skip a record"
+crosses = "nothing"
+source = ["reflowfy/destinations/api.py", "reflowfy/core/record_steps.py", "reflowfy/core/exceptions.py", "ui/src/lib/errorTypes.ts"]
+unit = ["tests/unit/test_api_destination.py::TestPerRecord::test_the_removed_parameter_fails_the_job_whatever_on_error_says"]
+e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_the_removed_parameter_fails_the_job"]
+[cover.observability]
+none = "the job fails with the message and the error type RemovedOption"

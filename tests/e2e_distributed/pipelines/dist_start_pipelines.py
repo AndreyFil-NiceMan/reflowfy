@@ -99,7 +99,6 @@ def dist_start_by_parity(record: Any, runtime_params: DistStartParams) -> BaseDe
     return api_destination(
         url=f"{runtime_params.get('sink_url', SINK)}/record/{runtime_params['run']}.parent/{{id}}",
         method="PUT",
-        per_record=True,
         params={"job": "even" if record["id"] % 2 == 0 else "odd"},
     )
 

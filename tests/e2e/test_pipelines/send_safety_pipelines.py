@@ -38,6 +38,7 @@ from reflowfy import (
     transformation,
 )
 from tests.e2e.test_pipelines.framework_gaps_pipelines import MOCK_BASE
+from tests.e2e.test_pipelines.each_record import each_record
 
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 TOPIC = "e2e-send-safety"
@@ -82,13 +83,14 @@ class E2ESafetyApi(AbstractPipeline[SafetyParams]):
             "trickle": {"answer": "trickle"},
             "one_off_errors": {"fail_once": FAIL_ONCE},
         }
-        return api_destination(
-            url=f"{origin}/safety/{runtime_params['run']}/out/{{id}}",
-            method="PUT",
-            per_record=True,
-            params=options.get(scenario),
-            timeout=1 if scenario == "trickle" else 30,
-            retry_config=RetryConfig(max_attempts=3, min_wait_seconds=0.5, max_wait_seconds=2),
+        return each_record(
+            api_destination(
+                url=f"{origin}/safety/{runtime_params['run']}/out/{{id}}",
+                method="PUT",
+                params=options.get(scenario),
+                timeout=1 if scenario == "trickle" else 30,
+                retry_config=RetryConfig(max_attempts=3, min_wait_seconds=0.5, max_wait_seconds=2),
+            )
         )
 
 

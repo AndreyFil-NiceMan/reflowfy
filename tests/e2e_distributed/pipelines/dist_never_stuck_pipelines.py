@@ -24,6 +24,7 @@ from reflowfy import (
     job,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 
@@ -111,8 +112,9 @@ class DistNeverStuckLarge(AbstractPipeline[DistNeverStuckLargeParams]):
     def define_destination(
         self, records: List[Any], runtime_params: DistNeverStuckLargeParams
     ) -> Any:
-        return api_destination(
-            url=f"{runtime_params.get('sink_url', SINK)}/record/{runtime_params['run']}/{{id}}",
-            method="PUT",
-            per_record=True,
+        return each_record(
+            api_destination(
+                url=f"{runtime_params.get('sink_url', SINK)}/record/{runtime_params['run']}/{{id}}",
+                method="PUT",
+            )
         )

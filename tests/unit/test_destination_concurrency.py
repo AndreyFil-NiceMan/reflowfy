@@ -89,16 +89,17 @@ class TestForEachConcurrently:
 # ---------------------------------------------------------------- removed knobs
 
 
-def test_api_concurrency_was_removed():
-    with pytest.raises(TypeError, match="concurrency"):
-        api_destination(url="https://x.com", per_record=True, concurrency=4)  # type: ignore[call-arg]
+@pytest.mark.parametrize("removed", [{"concurrency": 4}, {"per_record": True}])
+def test_what_the_decorator_says_is_no_option_of_the_destination(removed: Any) -> None:
+    with pytest.raises(TypeError, match=next(iter(removed))):
+        api_destination(url="https://x.com", **removed)
 
 
 # ---------------------------------------------------------------- api per-record
 
 
 def _api(seen: InFlight, fail_url: Any = None, url: str = "https://api.example.com/users/{id}"):
-    dest = api_destination(url=url, per_record=True)
+    dest = api_destination(url=url).for_each_record()
     urls: List[str] = []
 
     async def request(method: str, url: str, **_: Any) -> Any:
@@ -179,12 +180,12 @@ class TestDedupIdentity:
         assert "concurrency" not in destination_identity(dest)["config"]
 
     def test_api_identity_has_no_concurrency(self):
-        dest = api_destination(url="https://x.com/{id}", per_record=True)
+        dest = api_destination(url="https://x.com/{id}").for_each_record()
         assert "concurrency" not in destination_identity(dest)["config"]
 
     def test_per_record_still_changes_api_identity(self):
         batched = api_destination(url="https://x.com")
-        per_record = api_destination(url="https://x.com", per_record=True)
+        per_record = api_destination(url="https://x.com").for_each_record()
         assert destination_identity(batched) != destination_identity(per_record)
 
     def test_destination_without_identity_config_uses_its_config(self):

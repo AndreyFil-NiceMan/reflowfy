@@ -29,6 +29,7 @@ from reflowfy import (
     transformation,
 )
 from tests.e2e.test_pipelines.sources import e2e_mock
+from tests.e2e.test_pipelines.each_record import each_record
 
 MOCK = os.getenv("MOCK_HTTP_URL", "http://localhost:8091/webhook").rsplit("/", 1)[0]
 
@@ -102,11 +103,12 @@ class E2EFailedRecordsPipeline(AbstractPipeline[FailedRecordsParams]):
     def define_destination(
         self, records: Records, runtime_params: FailedRecordsParams
     ) -> BaseDestination:
-        return api_destination(
-            url=f"{MOCK}/items/{runtime_params['marker']}/{{data.order_id}}",
-            method="PUT",
-            auth_token="test-webhook-token",
-            per_record=True,
+        return each_record(
+            api_destination(
+                url=f"{MOCK}/items/{runtime_params['marker']}/{{data.order_id}}",
+                method="PUT",
+                auth_token="test-webhook-token",
+            )
         )
 
     def on_execution_complete(

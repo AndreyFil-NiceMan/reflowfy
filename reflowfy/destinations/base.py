@@ -12,6 +12,7 @@ from typing import (
     Literal,
     Optional,
     Sequence,
+    Tuple,
     Type,
     Union,
     cast,
@@ -72,6 +73,12 @@ class BaseDestination(ABC):
 
     record_pacing: RecordPacing = "batch"
 
+    of_each_record: Tuple[str, ...] = ()
+    """Config keys whose value belongs to the one record a ``@destination(per_record=True)``
+    built this for. Destinations that differ only there are one destination: its requests share
+    their limits, and one that fails lets those on the wire end. Not optional ones: each of
+    those may fail alone."""
+
     def __init__(self, config: Dict[str, Any], retry_config: Optional[RetryConfig] = None):
         """
         Initialize destination with configuration.
@@ -96,6 +103,19 @@ class BaseDestination(ABC):
         # Set by a @destination(per_record=True): requests in flight at once over all the
         # job's destinations. None: the default, for this destination alone.
         self.request_budget: Optional[RequestBudget] = None
+        # Set by a @destination(per_record=True): where the records it is about to send sit
+        # in the job's, and how many those are, for errors that name one.
+        self.records_at: Optional[Tuple[List[int], int]] = None
+        # Set by a @destination(per_record=True) that sends many records here: what
+        # ``of_each_record`` names, for each of them, by the record's id().
+        self.own_config: Optional[Dict[int, Dict[str, Any]]] = None
+
+    def _place_of(self, index: int, total: int) -> Tuple[int, int]:
+        """The position to name for the ``index``-th of the ``total`` records of a send, and
+        of how many: a destination of one record would say "record 1 of 1" for each."""
+        if self.records_at is None or len(self.records_at[0]) != total:
+            return index, total
+        return self.records_at[0][index], self.records_at[1]
 
     def _concurrency(self) -> int:
         """How many records' requests to work on at once, for a destination that sends one
@@ -150,14 +170,24 @@ class BaseDestination(ABC):
         """
         return None
 
+    def for_each_record(self) -> "BaseDestination":
+        """What to send with when a ``@destination(per_record=True)`` function returned this
+        destination for a record: itself, unless it sends a job's records as one request."""
+        return self
+
+    def check_for_the_job(self) -> None:
+        """Raise ``ValueError`` if a setting needs a single record. Asked of a destination that
+        ``define_destination`` returned for the whole job."""
+        return None
+
     def check_record_rate(self) -> None:
         """Raise ``RecordRateNotSupported`` if this destination cannot follow a record rate
         limit. ``send_with_retry`` asks, and ``reflowfy test --dry-run``, which sends nothing."""
         if self.record_pacing == "refuse":
             raise RecordRateNotSupported(
                 f"{type(self).__name__} sends a job's records in one request, so it cannot "
-                "follow a record rate limit (record_rate_limit): use "
-                "api_destination(per_record=True), or rate_limit (jobs per minute)"
+                "follow a record rate limit (record_rate_limit): return it from a "
+                "@destination(per_record=True) function, or use rate_limit (jobs per minute)"
             )
 
     def check_records(self, records: List[Any]) -> None:

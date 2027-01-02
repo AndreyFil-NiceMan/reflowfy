@@ -208,12 +208,12 @@ class TestRetries:
     async def test_per_record_keeps_the_class_and_retry_after(self, transport, sleeps):
         statuses = iter([_r(429, "2"), httpx.Response(200), httpx.Response(200)])
         seen = transport(lambda r: next(statuses))
-        dest = api_destination(url="https://sink.test/{id}", per_record=True, retry_config=RETRY)
+        dest = api_destination(url="https://sink.test/{id}", retry_config=RETRY).for_each_record()
         await dest.send_with_retry([{"id": 1}])
         assert sleeps == [2.0] and len(seen) == 2
 
         transport(lambda r: httpx.Response(403))
-        dest = api_destination(url="https://sink.test/{id}", per_record=True, retry_config=RETRY)
+        dest = api_destination(url="https://sink.test/{id}", retry_config=RETRY).for_each_record()
         with pytest.raises(PermanentDestinationError, match=r"record 1 of 1: HTTP 403 Forbidden"):
             await dest.send_with_retry([{"id": 1}])
 
@@ -459,14 +459,14 @@ class TestQueryValuesAndGetBodies:
 
     @pytest.mark.parametrize("bad", [{"a": 1}, [1, {"a": 1}], [[1, 2]]])
     def test_a_dict_or_nested_list_query_value_fails_before_any_request(self, bad: Any):
-        dest = api_destination(url="http://h/u/{id}", per_record=True, params={"v": "{v}"})
+        dest = api_destination(url="http://h/u/{id}", params={"v": "{v}"}).for_each_record()
         records = [{"id": 1, "v": 1}, {"id": 2, "v": bad}]
         with pytest.raises(ValueError, match=r"params\['v'\] on record 2 of 2 is a (dict|list)"):
             dest.check_messages(records)
 
     @pytest.mark.parametrize("good", [1, "x", None, True, [1, "a"]])
     def test_scalars_and_flat_lists_pass(self, good: Any):
-        dest = api_destination(url="http://h/u", per_record=True, params={"v": "{v}"})
+        dest = api_destination(url="http://h/u", params={"v": "{v}"}).for_each_record()
         dest.check_messages([{"v": good}])
 
     @pytest.mark.parametrize("method", ["GET", "head"])
@@ -482,8 +482,9 @@ async def test_a_url_that_is_none_is_refused_without_its_value(per_record: bool)
         url="http://h/x\x01SECRET",
         params={"v": 1},
         body=None if per_record else {},
-        per_record=per_record,
     )
+    if per_record:
+        made = made.for_each_record()
     with pytest.raises(PermanentDestinationError, match="not a valid one") as raised:
         await made.send([{"id": 1}])
     assert "SECRET" not in str(raised.value)

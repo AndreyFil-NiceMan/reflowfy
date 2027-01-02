@@ -50,6 +50,7 @@ from reflowfy import (
     kafka_destination,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
@@ -63,14 +64,17 @@ def _sink(params: Any) -> str:
     return str(params.get("sink_url", SINK))
 
 
-def _per_record(params: Any, **options: Any) -> Any:
+def _record_request(params: Any, **options: Any) -> Any:
     """One ``PUT /record/<run>/<id>`` per record, the record as the body."""
     return api_destination(
         url=f"{_sink(params)}/record/{params['run']}/{{id}}",
         method="PUT",
-        per_record=True,
         **options,
     )
+
+
+def _per_record(params: Any, **options: Any) -> Any:
+    return each_record(_record_request(params, **options))
 
 
 class DistR32bParams(RuntimeParams, total=False):
@@ -231,7 +235,7 @@ class DistR32bKafkaResume(AbstractPipeline[DistR32bParams]):
 def dist_r32b_four_at_a_time(
     record: Dict[str, Any], runtime_params: DistR32bParams
 ) -> BaseDestination:
-    return _per_record(runtime_params, health_check_enabled=False, retry_config=TWO_ATTEMPTS)
+    return _record_request(runtime_params, health_check_enabled=False, retry_config=TWO_ATTEMPTS)
 
 
 class DistR32bInFlight(AbstractPipeline[DistR32bParams]):
@@ -262,7 +266,7 @@ class DistR32bBadRouterDestination(RecordDestination):
         super().__init__()
 
     def destination_for_record(self, record: Any, runtime_params: Any) -> Any:
-        return _per_record(runtime_params)
+        return _record_request(runtime_params)
 
 
 class DistR32bBadRouter(AbstractPipeline[DistR32bParams]):

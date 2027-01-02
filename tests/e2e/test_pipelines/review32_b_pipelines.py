@@ -48,8 +48,10 @@ from tests.e2e.test_pipelines.framework_gaps_pipelines import (
     MOCK_BASE,
     NO_RETRY,
     gap_destination,
+    gap_request,
     gap_url,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 KAFKA_BOOTSTRAP_SERVERS = os.getenv(
     "KAFKA_BOOTSTRAP_SERVERS",  # Docker-internal PLAINTEXT (set by the run script)
@@ -128,12 +130,13 @@ class R32bTimeout(AbstractPipeline[R32bParams]):
 
     def define_destination(self, records: List[Any], runtime_params: R32bParams) -> Any:
         run = runtime_params.get("run", "x")
-        return api_destination(
-            url=f"{MOCK_BASE}/items/{run}/{{id}}?delay_ms=3000",
-            per_record=True,
-            timeout=0.5,
-            health_check_enabled=False,
-            retry_config=NO_RETRY,
+        return each_record(
+            api_destination(
+                url=f"{MOCK_BASE}/items/{run}/{{id}}?delay_ms=3000",
+                timeout=0.5,
+                health_check_enabled=False,
+                retry_config=NO_RETRY,
+            )
         )
 
 
@@ -211,7 +214,6 @@ def e2e_r32b_four_at_a_time(record: Dict[str, Any], runtime_params: R32bParams) 
     run = runtime_params.get("run", "x")
     return api_destination(
         url=f"{MOCK_BASE}/items/{run}/{{id}}?delay_ms=1500&fail_id=0",
-        per_record=True,
         health_check_enabled=False,
         retry_config=TWO_ATTEMPTS,
     )
@@ -245,7 +247,7 @@ class E2ER32bBadRouter(RecordDestination):
         super().__init__()
 
     def destination_for_record(self, record: Any, runtime_params: Any) -> Any:
-        return gap_destination(runtime_params.get("run", "x"), "badrouter")
+        return gap_request(runtime_params.get("run", "x"), "badrouter")
 
 
 class R32bBadRouter(AbstractPipeline[R32bParams]):

@@ -34,6 +34,7 @@ from reflowfy import (
     transformation,
 )
 from tests.e2e.test_pipelines.framework_gaps_pipelines import FAST_RETRY, NO_RETRY, gap_url
+from tests.e2e.test_pipelines.each_record import each_record
 
 KAFKA_BOOTSTRAP_SERVERS = os.getenv(
     "KAFKA_BOOTSTRAP_SERVERS",  # Docker-internal PLAINTEXT (set by run script)
@@ -69,11 +70,12 @@ class RvaParamsField(AbstractPipeline[RvaParams]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: RvaParams) -> Any:
-        return api_destination(
-            url=gap_url(runtime_params["run"], "pf"),
-            per_record=True,
-            params_field="query",
-            retry_config=FAST_RETRY,
+        return each_record(
+            api_destination(
+                url=gap_url(runtime_params["run"], "pf"),
+                params_field="query",
+                retry_config=FAST_RETRY,
+            )
         )
 
 
@@ -106,8 +108,8 @@ class RvaAsyncInner(AbstractPipeline[RvaParams]):
         return [e2e_rva_calls_async]
 
     def define_destination(self, records: List[Any], runtime_params: RvaParams) -> Any:
-        return api_destination(
-            url=gap_url(runtime_params["run"], "inner"), per_record=True, retry_config=NO_RETRY
+        return each_record(
+            api_destination(url=gap_url(runtime_params["run"], "inner"), retry_config=NO_RETRY)
         )
 
 
@@ -140,8 +142,9 @@ class RvaDry(AbstractPipeline[RvaDryParams]):
             return kafka_destination(
                 bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS, topic=DRY_TOPIC, key="{tenant}"
             )
-        return api_destination(
-            url=gap_url(runtime_params["run"], "{tenant}"),
-            per_record=True,
-            retry_config=NO_RETRY,
+        return each_record(
+            api_destination(
+                url=gap_url(runtime_params["run"], "{tenant}"),
+                retry_config=NO_RETRY,
+            )
         )

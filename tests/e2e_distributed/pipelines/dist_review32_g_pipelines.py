@@ -25,8 +25,10 @@ from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
+    BaseDestination,
     Param,
     PushPipeline,
+    RecordDestination,
     RetryConfig,
     RuntimeParams,
     api_destination,
@@ -35,6 +37,17 @@ from reflowfy import (
     start_pipeline,
     transformation,
 )
+
+
+@destination("each_review32_g", per_record=True)
+def _to_one(record: Any, runtime_params: Any, *, one: BaseDestination) -> BaseDestination:
+    return one
+
+
+def each_record(one: BaseDestination) -> RecordDestination:
+    """As tests/e2e/test_pipelines/each_record.py, which the project this file is copied to lacks."""
+    return _to_one(one=one)
+
 
 SINK = "http://e2e-sink:8080"
 QUICK_RETRY = RetryConfig(max_attempts=2, min_wait_seconds=0.1, max_wait_seconds=0.5, multiplier=1)
@@ -58,11 +71,12 @@ class DistR32gChildParams(RuntimeParams, total=False):
 
 
 def _per_record(params: Any, key: str) -> Any:
-    return api_destination(
-        url=f"{params.get('sink_url', SINK)}/record/{params['run']}/{{{key}}}",
-        method="PUT",
-        per_record=True,
-        retry_config=QUICK_RETRY,
+    return each_record(
+        api_destination(
+            url=f"{params.get('sink_url', SINK)}/record/{params['run']}/{{{key}}}",
+            method="PUT",
+            retry_config=QUICK_RETRY,
+        )
     )
 
 
@@ -108,10 +122,11 @@ class DistR32gCli(AbstractPipeline[DistR32gParams]):
         scenario = runtime_params.get("scenario", "ok")
         if scenario == "api404":
             sink = runtime_params.get("sink_url", SINK)
-            return api_destination(
-                url=f"{sink}/r32g-nowhere/{runtime_params['run']}/{{data.id}}",
-                per_record=True,
-                retry_config=QUICK_RETRY,
+            return each_record(
+                api_destination(
+                    url=f"{sink}/r32g-nowhere/{runtime_params['run']}/{{data.id}}",
+                    retry_config=QUICK_RETRY,
+                )
             )
         if scenario == "route_fails":
             return dist_r32g_route

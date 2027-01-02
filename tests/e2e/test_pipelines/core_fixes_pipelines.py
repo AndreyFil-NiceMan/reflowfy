@@ -38,6 +38,7 @@ from tests.e2e.test_pipelines.framework_gaps_pipelines import (
     SQL_URL,
     gap_destination,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 # ---------------------------------------------------------------------------
 # record_type: a TypedRecord subclass
@@ -152,17 +153,18 @@ class CoreUtf8Headers(AbstractPipeline[CoreHeadersParams]):
         url = f"{MOCK_BASE}/items/{runtime_params.get('run', 'x')}/{{id}}"
         scenario = runtime_params.get("scenario", "templates")
         if scenario == "function":
-            return api_destination(url=url, method="PUT", per_record=True, headers=_owner_header)
+            return each_record(api_destination(url=url, method="PUT", headers=_owner_header))
         if scenario == "bad_auth":
-            return api_destination(
-                url=url, method="PUT", per_record=True, auth_type="oauth", auth_token="t"
+            return each_record(
+                api_destination(url=url, method="PUT", auth_type="oauth", auth_token="t")
             )
         # A static value rides on the client (and its health check); a template per request.
-        return api_destination(
-            url=url,
-            method="PUT",
-            per_record=True,
-            headers={"X-Static": "café", "X-City": "{city}"},
+        return each_record(
+            api_destination(
+                url=url,
+                method="PUT",
+                headers={"X-Static": "café", "X-City": "{city}"},
+            )
         )
 
 

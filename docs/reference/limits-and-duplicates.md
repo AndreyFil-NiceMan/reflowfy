@@ -4,7 +4,7 @@
 
 **Jobs per minute (`rate_limit`).** One token bucket per execution, in Postgres. Precedence: `/run` `rate_limit` override, then the rate stored on the execution, then `define_rate_limit(params)`, then the `rate_limit` attribute. Nothing set means unlimited. The bucket row is deleted when the execution ends.
 
-**Records per minute (`record_rate_limit`).** The same precedence, with `define_record_rate_limit(params)`. Workers take a token per record just before the send; a retry of the same send is free. A destination that sends a job in one request (`api_destination` without `per_record`) refuses it. `reflowfy test` keeps to both limits.
+**Records per minute (`record_rate_limit`).** The same precedence, with `define_record_rate_limit(params)`. Workers take a token per record just before the send; a retry of the same send is free. A destination that sends a job in one request (`api_destination` outside a `@destination(per_record=True)`) refuses it. `reflowfy test` keeps to both limits.
 
 **Parked jobs.** A job whose records would take longer than `RECORD_RATE_PARK_SECONDS` (30; 0 turns it off; a value that is not a number stops the worker and the manager at startup) does not hold its worker: it sends a part, saves the rest, goes back to `pending`, and any worker sends the next part when its tokens are due. A worker lost in the middle sends that part again. A job with values JSON cannot hold (dates, decimals), or one that sends to another pipeline, is not parked and waits in its worker.
 

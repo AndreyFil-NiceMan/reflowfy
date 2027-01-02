@@ -47,6 +47,7 @@ from tests.e2e.test_pipelines.framework_gaps_pipelines import (
     gap_destination,
     gap_url,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 #: A broker address nothing answers on: the mock HTTP server's host, port 1.
 UNREACHABLE_BROKER = f"{httpx.URL(MOCK_BASE).host}:1"
@@ -185,6 +186,6 @@ class R8ApiTimeout(AbstractPipeline[R8Params]):
     def define_destination(self, records: List[Any], runtime_params: R8Params) -> Any:
         run = runtime_params.get("run", "x")
         timeout = cast(float, "bad") if runtime_params.get("scenario") != "ok" else 5.0
-        return api_destination(
-            url=gap_url(run, "timeout"), per_record=True, timeout=timeout, retry_config=NO_RETRY
+        return each_record(
+            api_destination(url=gap_url(run, "timeout"), timeout=timeout, retry_config=NO_RETRY)
         )

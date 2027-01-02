@@ -14,6 +14,7 @@ const NEVER_RETRIED = new Set([
   'RecordContractError',
   'RecordRateNotSupported',
   'RecordValidationError',
+  'RemovedOption',
   'S3ContentError',
   'SecretError',
   'SourceContractError',

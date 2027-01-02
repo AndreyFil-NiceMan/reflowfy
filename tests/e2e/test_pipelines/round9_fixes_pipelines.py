@@ -52,6 +52,7 @@ from tests.e2e.test_pipelines.framework_gaps_pipelines import (
     gap_destination,
     gap_url,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 MOCK_API_URL = os.getenv("MOCK_API_URL", "http://reflofy-e2e-mock-api:8092")
 #: One retry a second later: a failure job_retry would retry shows as retry_count 1.
@@ -88,8 +89,8 @@ class R9Query(AbstractPipeline[R9Params]):
         url = gap_url(runtime_params.get("run", "x"), "query")
         if runtime_params.get("scenario") == "get_body":
             return api_destination(url=url, method="GET", body={"records": records})
-        return api_destination(
-            url=url, per_record=True, params={"v": "{version}"}, retry_config=FAST_RETRY
+        return each_record(
+            api_destination(url=url, params={"v": "{version}"}, retry_config=FAST_RETRY)
         )
 
 
@@ -210,8 +211,8 @@ class R9BadBuild(AbstractPipeline[R9Params]):
         run = runtime_params.get("run", "x")
         scenario = runtime_params.get("scenario", "ok")
         if scenario == "retry_config":
-            return api_destination(
-                url=gap_url(run, "build"), per_record=True, retry_config=cast(RetryConfig, 3)
+            return each_record(
+                api_destination(url=gap_url(run, "build"), retry_config=cast(RetryConfig, 3))
             )
         if scenario == "compression":
             return kafka_destination(
@@ -238,10 +239,11 @@ class R9OptionalUnhealthy(AbstractPipeline[R9Params]):
 
     def define_destination(self, records: List[Any], runtime_params: R9Params) -> Any:
         run = runtime_params.get("run", "x")
-        optional = api_destination(
-            url=f"{gap_url(run, 'opt')}?head_status=503",
-            per_record=True,
-            headers={"X-R9-Run": run},  # a client of its own: a health result of its own
-            retry_config=FAST_RETRY,
+        optional = each_record(
+            api_destination(
+                url=f"{gap_url(run, 'opt')}?head_status=503",
+                headers={"X-R9-Run": run},  # a client of its own: a health result of its own
+                retry_config=FAST_RETRY,
+            )
         )
         return fan_out(gap_destination(run, "main"), optional, optional=[optional])
