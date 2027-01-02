@@ -4,8 +4,9 @@ no_plan = "a small addition to per_record (body=, as headers= has it) that the u
 [[cover]]
 what = "With per_record=True, body= takes a function of the record, or one value sent with every record; a function that raises fails the job with nothing sent; body= and body_field= together are refused, and a function without per_record"
 crosses = "nothing"
-source = ["reflowfy/destinations/api.py"]
+source = ["reflowfy/destinations/api.py", "reflowfy/destinations/record_fields.py"]
 unit = [
+    "tests/unit/test_api_destination.py::TestPerRecord::test_a_body_function_may_reuse_one_object",
     "tests/unit/test_api_destination.py::TestPerRecord::test_a_body_function_chooses_what_each_record_sends",
     "tests/unit/test_api_destination.py::TestPerRecord::test_a_body_value_is_sent_with_every_record",
     "tests/unit/test_api_destination.py::TestPerRecord::test_a_body_function_that_raises_sends_nothing",
@@ -31,6 +32,7 @@ crosses = "nothing"
 source = ["reflowfy/destinations/record.py", "reflowfy/destinations/base.py", "reflowfy/destinations/api.py"]
 unit = [
     "tests/unit/test_record_destination.py::TestRouting::test_every_record_sends_the_request_built_for_it",
+    "tests/unit/test_record_destination.py::TestRouting::test_one_object_that_is_several_records_is_sent_as_often",
     "tests/unit/test_record_destination.py::TestRouting::test_one_request_for_the_job_stays_one_in_a_fan_out",
 ]
 e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_equal_requests_built_per_record_are_all_sent"]

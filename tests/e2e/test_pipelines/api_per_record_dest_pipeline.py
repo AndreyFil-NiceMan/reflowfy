@@ -31,9 +31,7 @@ from reflowfy import (
 from reflowfy.destinations.api import api_destination
 from tests.e2e.test_pipelines.sources import e2e_mock
 
-MOCK_BASE_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091/webhook").removesuffix(
-    "/webhook"
-)
+MOCK_BASE_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091/webhook").removesuffix("/webhook")
 
 
 class ApiPerRecordParams(RuntimeParams, total=False):
@@ -44,7 +42,10 @@ class ApiPerRecordParams(RuntimeParams, total=False):
     batch_size: Annotated[NotRequired[int], Param("Records per job", default=20)]
     concurrency: Annotated[
         NotRequired[int],
-        Param("Requests in flight per job via @destination(per_record=True) (0: the default, 16)", default=0),
+        Param(
+            "Requests in flight per job via @destination(per_record=True) (0: the default, 16)",
+            default=0,
+        ),
     ]
     delay_ms: Annotated[NotRequired[int], Param("Mock holds each request this long", default=0)]
     fail_id: Annotated[NotRequired[str], Param("Mock answers 503 for this id", default="")]
@@ -53,8 +54,11 @@ class ApiPerRecordParams(RuntimeParams, total=False):
     ]
     body: Annotated[
         NotRequired[str],
-        Param("'function': body= is a function of the record. 'same': a request built per "
-              "record in a @destination, all with one url and body", default=""),
+        Param(
+            "'function': body= is a function of the record. 'same': a request built per "
+            "record in a @destination, all with one url and body",
+            default="",
+        ),
     ]
 
 

@@ -192,6 +192,9 @@ class RecordDestination(BaseDestination):
         # A group is required as soon as one record chose it without optional=.
         self._group_required: List[bool] = []
         self._groups_of_record: Dict[int, List[int]] = {}
+        # One object can be several records of a job (equal small numbers, ``[row] * 3``): the
+        # groups of its second, third… place in the job, each chosen by a call of its own.
+        self._groups_when_repeated: Dict[int, List[List[int]]] = {}
         self.failed_optional: List[str] = []
         """Optional destinations that failed this job (type names), in failure order."""
         self.failed_optional_destinations: List[BaseDestination] = []
@@ -275,7 +278,10 @@ class RecordDestination(BaseDestination):
                 index = self._group_index(destination, optional)
                 if index not in groups:
                     groups.append(index)
-            self._groups_of_record[id(record)] = groups
+            if id(record) in self._groups_of_record:
+                self._groups_when_repeated.setdefault(id(record), []).append(groups)
+            else:
+                self._groups_of_record[id(record)] = groups
             self._routed.append(record)
             kept.append(record)
 
@@ -422,8 +428,14 @@ class RecordDestination(BaseDestination):
 
     def _buckets(self, records: List[Any]) -> List[Tuple[int, List[Any]]]:
         by_group: Dict[int, List[Any]] = {}
+        repeated = {key: iter(groups) for key, groups in self._groups_when_repeated.items()}
+        seen: Set[int] = set()
         for record in records:
-            for index in self._groups_of_record[id(record)]:
+            groups = self._groups_of_record[id(record)]
+            if id(record) in seen:
+                groups = next(repeated.get(id(record), iter(())), groups)
+            seen.add(id(record))
+            for index in groups:
                 by_group.setdefault(index, []).append(record)
         return sorted(by_group.items())
 

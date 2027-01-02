@@ -525,6 +525,20 @@ class TestPerRecord:
         # A dict as JSON, None as no body, a str as it is: what body= does in one request.
         assert [c["content"] for c in calls] == [b'{"a":1}', None, b"<a/>"]
 
+    @pytest.mark.parametrize("size", [1, 70_000])
+    async def test_a_body_function_may_reuse_one_object(self, mock_response, size):
+        """A large body is encoded again as it is sent: by then it was the last record's."""
+        shared = {"text": "x" * size}
+
+        def fill(record):
+            shared["id"] = record["id"]
+            return shared
+
+        dest = api_destination(url="https://api.example.com/{id}", per_record=True, body=fill)
+        calls = await self._capture(dest, mock_response)
+        await dest.send([{"id": 1}, {"id": 2}, {"id": 3}])
+        assert [(c["url"][-1], c["json"]["id"]) for c in calls] == [("1", 1), ("2", 2), ("3", 3)]
+
     async def test_a_body_value_is_sent_with_every_record(self, mock_response):
         dest = api_destination(
             url="https://api.example.com/u/{id}", per_record=True, body={"state": "{done}"}
@@ -563,6 +577,8 @@ class TestPerRecord:
         record = {"x": 1, "y": 2}
         assert place(lambda r: r["x"], record) != place(lambda r: r["y"], record)
         assert place(lambda r: r["x"], record) == place(lambda r: r["x"], {"x": 1, "z": 9})
+        assert place(lambda r: {"a": 1, "b": 2}, 0) == place(lambda r: {"b": 2, "a": 1}, 0)
+        assert place(lambda r: b"1", 0) == place(lambda r: b"1", 1)
         assert place(lambda r: r["nope"], record) is None  # the send says it
         assert place(lambda r: r["x"], record, dedup_identity="mine") is None
         assert place(None, record) is None

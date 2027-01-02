@@ -313,7 +313,8 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
                 the record as the body: a function called with each record
                 (``lambda record: record["x"]``; ``None`` from it sends no body), or a
                 value every request sends as it is (``{field}`` in it is not filled).
-                A function that raises fails the job before its first request.
+                A function that raises fails the job before its first request. It may be
+                called more than once for a record, so it must not change it.
             retry_config: Optional retry configuration.
             health_check_enabled: Enable/disable destination health check.
             per_record: Send one request per record, with the record as the
@@ -613,11 +614,13 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
 
     def record_place(self, record: Any) -> Optional[str]:
         """A digest of the body a function makes: two destinations on one URL that send
-        different parts of a record are two writes, and their config is the same."""
+        different parts of a record are two writes, and their config is the same. As for a
+        ``body`` value, which is config: what is sent counts, in any order of its keys."""
         if self._body_fn is None or self.dedup_identity is not None:
             return None
         try:
-            body = encode_body(self._body_fn(record)).encoded()
+            made = self._body_fn(record)
+            body = made if isinstance(made, bytes) else json.dumps(made, sort_keys=True).encode()
         except Exception:  # the send says it, with the record's position
             return None
         return hashlib.sha256(body).hexdigest()
@@ -643,10 +646,14 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         for index, record in enumerate(records):
             at = RecordAt(_OWNER, index, total)
             payload = self._record_payload(record, at)
+            # A function may fill and return one object for every record. A part of the record
+            # itself is its own, and not held twice when it is large.
+            parts = cast(Dict[str, Any], record).values() if isinstance(record, dict) else ()
+            keep = self._body_fn is not None and not any(payload is part for part in parts)
             requests.append(
                 _Request(
                     # The body first: a record with two faults is told of that one.
-                    body=None if payload is None else record_body(payload, at=at),
+                    body=None if payload is None else record_body(payload, at=at, keep=keep),
                     url=_full_url(self._record_url(record, at), self._record_params(record, at)),
                     headers=self._record_headers(record, at),
                 )
@@ -1020,8 +1027,8 @@ def api_destination(
             params_field="query",  # record["query"] = {"dry_run": "true"} → merged in,
         )                          # and "query" is left out of the body
 
-    Per-record mode needs no ``dedup_identity``: the records are not part of the
-    config. Up to 16 requests are in flight at once (``TRANSFORM_CONCURRENCY``; inside a
+    Per-record mode needs no ``dedup_identity``, unless ``body=`` holds something that
+    changes on every run: what it sends counts there too. Up to 16 requests are in flight at once (``TRANSFORM_CONCURRENCY``; inside a
     ``@destination(per_record=True)`` its ``concurrency``), so they may land out of order. Each
     request has ``retry_config``'s attempts to itself, and a record already accepted is not
     sent again within the job. A job that runs again (``job_retry``, ``/retry-failed``)

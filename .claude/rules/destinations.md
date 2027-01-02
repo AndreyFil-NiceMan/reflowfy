@@ -45,6 +45,7 @@ pyright rejects a one-argument function or one returning `None`. A hand-written
   `api_destination` without `per_record`) is a group by instance, never by key: one request
   stood for every record with the same url and body (issue 394). By instance, not by record, so a
   batch request in a `fan_out` stays one.
+  One object that is several records (`[7, 7]`) keeps a group per place: `_groups_when_repeated`.
 - **Failures:** `SkipRecord` skips with its reason; `on_error="skip"` skips any other exception
   with `type(exc).__name__` as the reason (never the message: it can carry record values, and
   reasons are counted); `"fail"` (default) raises `RecordDestinationError` (a `PipelineError`)

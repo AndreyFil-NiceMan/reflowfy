@@ -192,12 +192,15 @@ def encode_body(value: Any) -> Body:
     return Body(compact_json(value), True)
 
 
-def record_body(value: Any, *, at: RecordAt) -> Body:
-    """One record's body, checked now and kept encoded unless it is large."""
+def record_body(value: Any, *, at: RecordAt, keep: bool = False) -> Body:
+    """One record's body, checked now and kept encoded unless it is large.
+
+    ``keep``: a large one too, for a value that may be another one by the time it is sent.
+    """
     try:
         body = encode_body(value)
     except (TypeError, ValueError) as e:
         raise not_serializable(at, e) from e
-    if body.content is not value and len(body.encoded()) > KEEP_ENCODED_BYTES:
+    if not keep and body.content is not value and len(body.encoded()) > KEEP_ENCODED_BYTES:
         return Body(None, body.is_json, value)
     return body

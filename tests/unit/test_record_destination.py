@@ -230,6 +230,19 @@ class TestRouting:
             ("https://a.example.com/1", b'{"a":1}')
         ] * 3
 
+    async def test_one_object_that_is_several_records_is_sent_as_often(self):
+        """Equal small numbers are one object in Python: the last one's destination got all."""
+        sent: List[Any] = []
+
+        @destination("rd_same_object", per_record=True)
+        def same_object(record: Any, params: Any) -> BaseDestination:
+            dest = api_destination(url="https://a.example.com", body=record)
+            dest._request = AsyncMock(side_effect=sent.append)
+            return dest
+
+        await _route_and_send(same_object(), [7, 7, 8, 7])
+        assert sorted(r.body.content for r in sent) == [b"7", b"7", b"7", b"8"]
+
     async def test_one_request_for_the_job_stays_one_in_a_fan_out(self):
         batch = api_destination(url="https://a.example.com", body=[1, 2, 3])
         batch._request = AsyncMock()

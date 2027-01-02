@@ -166,23 +166,17 @@ class TestPerRecordConcurrency:
         items = _items(run_key)
         assert sorted(_ids(items["received"])) == list(range(1, 81))
         assert set(items["peak_by_job"]) == {"1", "41"}, items["peak_by_job"]
-        assert all(2 <= peak <= 8 for peak in items["peak_by_job"].values()), items[
-            "peak_by_job"
-        ]
+        assert all(2 <= peak <= 8 for peak in items["peak_by_job"].values()), items["peak_by_job"]
 
     def test_concurrency_is_faster_than_one_at_a_time(self, manager, run_key):
         params = {"count": 40, "batch_size": 40, "delay_ms": 100}
 
         started = time.time()
-        sequential = _run_and_wait(
-            manager, {**params, "run": f"{run_key}-seq", "concurrency": 1}
-        )
+        sequential = _run_and_wait(manager, {**params, "run": f"{run_key}-seq", "concurrency": 1})
         sequential_s = time.time() - started
 
         started = time.time()
-        concurrent = _run_and_wait(
-            manager, {**params, "run": f"{run_key}-conc", "concurrency": 10}
-        )
+        concurrent = _run_and_wait(manager, {**params, "run": f"{run_key}-conc", "concurrency": 10})
         concurrent_s = time.time() - started
 
         assert sequential["state"] == concurrent["state"] == "completed"
@@ -191,9 +185,7 @@ class TestPerRecordConcurrency:
 
 
 class TestPerRecordFailure:
-    def test_a_failed_record_fails_its_job_and_the_error_names_its_position(
-        self, manager, run_key
-    ):
+    def test_a_failed_record_fails_its_job_and_the_error_names_its_position(self, manager, run_key):
         stats = _run_and_wait(
             manager,
             {"run": run_key, "count": 20, "batch_size": 10, "fail_id": "7", "concurrency": 4},
