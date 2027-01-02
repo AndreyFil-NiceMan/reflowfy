@@ -521,10 +521,22 @@ class TestHealthCheck:
         fake_producer.fail_start = KafkaConnectionError("unreachable")
         assert await _dest().health_check() is False
 
-    async def test_lag_check_enabled_without_group_is_healthy(self, fake_lag):
-        dest = _dest(lag_health_check_enabled=True)
-        assert await dest.health_check() is True
-        assert FakeLagConsumer.instances == []  # nothing measured
+    @pytest.mark.parametrize("group", [{}, {"consumer_group_id": ""}])
+    def test_a_lag_check_without_a_group_is_refused(self, group):
+        with pytest.raises(ValueError, match="lag_health_check_enabled=True needs consumer_group"):
+            _dest(lag_health_check_enabled=True, **group)
+
+    def test_a_group_whose_lag_is_not_checked_is_told_once(self):
+        kafka_mod._warn_lag_not_checked.cache_clear()
+        with capture_logs(kafka_mod.logger.name) as logs:
+            _dest(consumer_group_id="downstream")
+            _dest(consumer_group_id="downstream")  # a destination is built per job
+            _lag_dest()
+            _dest()
+        assert logs == [
+            "Kafka destination: the lag of consumer group 'downstream' on topic 'out' is not "
+            "checked; set lag_health_check_enabled=True, or leave consumer_group_id out"
+        ]
 
     async def test_consumer_lag_sums_end_minus_committed(self, fake_lag):
         # p0: 100 - 40, p1: 50 - 0 (never committed)

@@ -103,6 +103,17 @@ def _warn_unknown_settings(producer_config: Mapping[str, Any]) -> None:
         )
 
 
+@functools.lru_cache(maxsize=256)  # once per process, not per job; a group may name its run
+def _warn_lag_not_checked(topic: str, consumer_group_id: str) -> None:
+    logger.warning(
+        "Kafka destination: the lag of consumer group %r on topic %r is not checked; "
+        "set lag_health_check_enabled=True, or leave consumer_group_id out",
+        consumer_group_id,
+        topic,
+        extra={"event": "kafka_lag_not_checked"},
+    )
+
+
 class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
     """
     Kafka destination connector using aiokafka.
@@ -150,7 +161,8 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
             sasl_username: SASL username
             sasl_password: SASL password
             lag_health_check_enabled: Enable consumer lag health check
-            consumer_group_id: Consumer group to monitor for lag
+            consumer_group_id: Consumer group to monitor for lag. Required with
+                ``lag_health_check_enabled``, and not used without it
             lag_threshold: Max allowed consumer lag (records) before health check fails
             lag_check_timeout: Timeout in seconds for the lag check
             value_field: Name of a field on each record. When set and present on a
@@ -174,6 +186,13 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
         """
         _check_topic(topic)
         _check_compression(compression_type)
+        if lag_health_check_enabled and not consumer_group_id:
+            raise ValueError(
+                "kafka_destination: lag_health_check_enabled=True needs consumer_group_id, "
+                "the consumer group whose lag is checked"
+            )
+        if consumer_group_id and not lag_health_check_enabled:
+            _warn_lag_not_checked(topic, consumer_group_id)
         _warn_unknown_settings(producer_config)
         headers_fn, static_headers = check_headers(headers, owner=_OWNER)
         key_fn, static_key = _check_key(key)
@@ -457,7 +476,7 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
 
     def health_key(self) -> Optional[str]:
         """One check per cluster per job; per topic and group when it measures lag."""
-        if self.config.get("lag_health_check_enabled") and self.config.get("consumer_group_id"):
+        if self.config.get("lag_health_check_enabled"):
             return (
                 f"{self._connection_key()}|lag:{self.config['topic']}"
                 f"|{self.config['consumer_group_id']}"
@@ -476,10 +495,7 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
         if not self.config.get("lag_health_check_enabled"):
             return True
 
-        consumer_group_id = self.config.get("consumer_group_id")
-        if not consumer_group_id:
-            return True
-
+        consumer_group_id = str(self.config["consumer_group_id"])
         timeout = float(self.config["lag_check_timeout"])
         threshold = int(self.config["lag_threshold"])
 
