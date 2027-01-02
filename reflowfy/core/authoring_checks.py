@@ -204,11 +204,12 @@ def misspelled_names(cls: type, own: Optional[Mapping[str, Any]] = None) -> Dict
         if name.startswith("_") or name in known or name in _NOT_COMPARED:
             continue
         is_hook = isinstance(value, types.FunctionType)
-        candidates = [k for k, hook in known.items() if hook == is_hook and k not in written]
-        meant = _closest(name, candidates)
+        same_kind = [k for k, hook in known.items() if hook == is_hook]
+        meant = _closest(name, [k for k in same_kind if k not in written])
         if meant is None and not is_hook:  # an author's helper method may well be `get_all`
-            meant = _shortened(name, candidates)
-        if meant is not None and not _reads(cls, name):
+            # Among all of them: with `record_rate_limit` set, `record_rate` means no other.
+            meant = _shortened(name, same_kind)
+        if meant is not None and meant not in written and not _reads(cls, name):
             found[name] = meant
     return found
 

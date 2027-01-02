@@ -162,6 +162,7 @@ class TestMisspelled:
             {"_ratelimit": 5},
             {"max_rate_limit": 5, "batch_url": "x", "topic": "y"},
             {"rate_limits": {"eu": 5}, "rate_limit": 5},  # the real one is set too
+            {"record_rate": 600, "record_rate_limit": 600},
             {"ratelimit": lambda self: 5},  # a method, not a setting
             {"names": ["a"], "configs": {}, "descriptions": []},
             {"record": 1, "enable": True, "rate": 5},  # one word of a setting
