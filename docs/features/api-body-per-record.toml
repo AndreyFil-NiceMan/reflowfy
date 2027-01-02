@@ -20,7 +20,7 @@ e2e = [
     "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_a_body_that_cannot_be_meant_fails_with_nothing_sent",
     "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_query_parameters_of_the_record_stay_out_of_its_body",
 ]
-guards = {"tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_query_parameters_of_the_record_stay_out_of_its_body" = "its code moved to another function; it must go on as before"}
+guards = {"tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_query_parameters_of_the_record_stay_out_of_its_body" = "its code moved to another function; it must go on as before", "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_a_body_that_cannot_be_meant_fails_with_nothing_sent" = "both were refused before too, one of them only as the request was built; they must stay so"}
 [cover.observability]
 none = "the same requests, errors and job stats as per_record had; only the body's content differs"
 

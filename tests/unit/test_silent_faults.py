@@ -434,7 +434,7 @@ class TestGroups:
     async def test_a_destination_all_records_share_is_looked_into_once(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Its body, the whole job's, was gone through for every record: minutes."""
+        """Its config, with the whole job in it, was gone through for every record: minutes."""
         looked: List[Any] = []
 
         def key(made: Any, named: Any) -> str:
@@ -443,7 +443,8 @@ class TestGroups:
 
         monkeypatch.setattr("reflowfy.destinations.record._group_key", key)
         records = [{"id": i} for i in range(500)]
-        whole, table = api_destination("http://x", body={"records": records}), _Table("t")
+        whole, table = _Table("whole"), _Table("t")
+        whole.config["records"] = records
         route = fan_out(whole, table, optional=[table])
         await route.route(records, {})
         assert looked == [whole, table]
