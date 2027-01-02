@@ -4,7 +4,7 @@ import { Crumbs } from '../components/Crumbs'
 import * as analytics from '../api/history'
 import { useHistory, type HistoryRead } from '../api/useHistory'
 import { Skeleton, Spark, useNow } from '../components/bits'
-import { LEVEL_LABEL, NeedsLevel, useLevel, useLevelKnown } from '../components/levels'
+import { LEVEL_LABEL, NeedsLevel, useHistorySplit, useLevel, useLevelKnown } from '../components/levels'
 import { ago, num, plural } from '../lib/format'
 import type { ProcessUsage, SystemPoint, SystemUsage } from '../api/schema'
 import type { SystemHealth } from '../api/types'
@@ -52,6 +52,7 @@ export function System() {
   const unread = health !== null && health.mode !== 'local' && health.online === null
   const worstLag = Math.max(0, ...streams.map((st) => st.lag_s))
   const syncError = status?.last_error_type ? `${status.last_error_type}${status.last_error_stream ? ` (${status.last_error_stream})` : ''}` : null
+  const split = useHistorySplit()
   const due = dlq.filter((d) => Date.parse(d.scheduled_for) <= now).length
 
   return (
@@ -99,7 +100,7 @@ export function System() {
                   : dropped
                     ? 'Elasticsearch was slower than the logs, or down'
                     : 'none was lost')} />
-        <Stat name="History sync lag" value={history ? `${worstLag} s` : '—'} note={noLevel ?? (!history ? 'analytics off' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends')} />
+        <Stat name="History sync lag" value={history ? `${worstLag} s` : '—'} note={noLevel ?? (!history ? 'analytics off' : split ? 'stopped: the history is split' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends')} />
       </div>
 
       <Card render={<section />} aria-labelledby="h-sync">
@@ -107,6 +108,11 @@ export function System() {
           <CardTitle><h2 id="h-sync">History sync</h2></CardTitle>
           <CardDescription>manager → ClickHouse, finished rows only</CardDescription>
         </CardHeader>
+        {split && (
+          <p className="fail-text px-4 text-sm" role="alert">
+            CLICKHOUSE_URL reaches ClickHouse servers that do not hold the same rows, so numbers read from history change from one read to the next. Nothing more is copied until it points at one server, or at the replicas of one shard.
+          </p>
+        )}
         {history ? (
           <Table>
             <TableHeader>

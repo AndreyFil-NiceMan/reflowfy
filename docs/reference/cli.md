@@ -13,7 +13,7 @@
 | `reflowfy deploy` | Helm deploy to Kubernetes or OpenShift ([operations.md](operations.md)). |
 | `reflowfy check` | `kubectl get pods`: cluster health only. |
 | `reflowfy validate` | Import the project as the services do and list what does not load, and parameters and schedules that cannot be read or satisfied. For CI. |
-| `reflowfy analytics init \| status` | Create or check the tables of the run history in ClickHouse. |
+| `reflowfy analytics init \| status` | Create or check the tables of the run history in ClickHouse, and check that `CLICKHOUSE_URL` reaches one shard (exit 1 when it reaches servers with different rows). |
 | `reflowfy skill install [--docs-url URL]` | Give a project's coding agents `AGENTS.md`, the Reflowfy skill and the docs server. |
 | `reflowfy version` or `-v` | Print the version. |
 

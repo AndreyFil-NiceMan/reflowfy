@@ -114,6 +114,19 @@ D1–D16 of the ClickHouse design it combines). Map: `docs/features/analytics-hi
   column and count; one such value used to fail its batch for ever. A cancelled or failed run's row
   goes again with the jobs that finish after its end, so `executions` holds several copies: read it
   `FINAL`.
+- **One shard** (`analytics/one_shard.py`): an address that reaches several shards or unrelated
+  servers stops the sync (`HistorySplit`, stream `split`), makes `analytics init|status` exit 1, and
+  the console says it (System, `SyncedAgo`). A look opens 16 new connections (`client.reconnect`; the
+  client has a pool of its own, as clickhouse-connect's is shared) and compares where each server's
+  `executions` lives: its own (`…MergeTree`: any second server is a split) or a Keeper path and
+  replica name, macros filled by `getMacro`, `{uuid}` by the table's own (`system.replicas`/`macros` need a grant the writer lacks).
+  `Shared…` engines (ClickHouse Cloud), no table and a failed query are never a split. Looked before
+  the first send, after any failure and before a batch when the last look is 5 minutes old (an idle
+  sync asks nothing); once split, 64 connections must agree before it copies again, or no look
+  has finished for 30 minutes (`analytics_split_unchecked`, a warning then; timed, as every run that
+  ends wakes the sync; a connect that fails starts the time again). Misses by chance: two equal servers 1 look in 32 768, one that gets a tenth of the
+  connections 1 in 5; a balancer that pins a host to one server is never seen. Rows already spread
+  are not merged.
 - **The purge waits for it** (`content_dedup_scheduler`, `AnalyticsHold`): an ended run not yet
   copied is kept for at most `ANALYTICS_MAX_HOLD_HOURS` (72; 0 = no hold) past its window
   (`retention_waiting_for_analytics`); one deleted unsynced is logged `analytics_history_dropped`

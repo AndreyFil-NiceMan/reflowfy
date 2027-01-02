@@ -18,7 +18,8 @@ one can still land just behind it: each read also looks
 
 A failure is logged at most once a minute (``analytics_sync_failed``, its type only) and
 retried after 5 s, doubling to 60 s. Postgres keeps the rows meanwhile: the purge waits
-for them (:func:`unsynced_execution`), up to ``ANALYTICS_MAX_HOLD_HOURS``.
+for them (:func:`unsynced_execution`), up to ``ANALYTICS_MAX_HOLD_HOURS``. An address seen
+to reach more than one shard (``analytics/one_shard.py``) is such a failure too.
 """
 
 import hashlib
@@ -36,7 +37,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import QueryableAttribute, Session, defer, undefer
 from sqlalchemy.sql.elements import ColumnElement, SQLColumnExpression
 
-from reflowfy.analytics import facts, schema
+from reflowfy.analytics import facts, one_shard, schema
 from reflowfy.analytics.client import HistoryClient, connect
 from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.analytics.times import at, maybe_iso, to_ms
@@ -322,11 +323,23 @@ class SchemaNotReady(RuntimeError):
     the manager never creates them, ``reflowfy analytics init`` (or a DBA) does."""
 
 
+class HistorySplit(RuntimeError):
+    """``CLICKHOUSE_URL`` reaches servers that do not hold the same rows (``one_shard``):
+    copying on would spread the history over them, and nothing puts it together again."""
+
+
 class _LeaseLost(Exception):
     """Another manager took the lease while this one was copying."""
 
 
 SCHEMA = "schema"  # the label of a sync stopped by a schema not ready
+SPLIT = "split"  # ... and of one stopped because its address is split
+#: How often a sync that copies looks again whether its address is split.
+SPLIT_LOOK_SECONDS = 300.0
+#: How long looks must have been unable to finish before an address once seen split is copied
+#: to again: long against a restart of ClickHouse, short against ``ANALYTICS_MAX_HOLD_HOURS``.
+#: Timed, not counted: each run that ends wakes the sync for another look.
+UNFINISHED_LOOK_SECONDS = 1800.0
 
 
 class AnalyticsSync(PeriodicTask):
@@ -359,6 +372,10 @@ class AnalyticsSync(PeriodicTask):
         self._last_failure_log = float("-inf")
         self._holding: Optional[bool] = None  # unknown until the first tick says
         self._schema_ready = False
+        self._split = ""  # what the last look that found the address split said
+        # Since when every look ended in an error; None: the last one finished
+        self._unfinished_since: Optional[float] = None
+        self._looked_at = float("-inf")
         self._host_leases_freed = False
         # The last late row this tick sent of the stream in hand: the next batch starts there
         self._late_sent: Optional[Key] = None
@@ -435,6 +452,7 @@ class AnalyticsSync(PeriodicTask):
                 return
             if not self._schema_ready:
                 try:
+                    self._check_address()
                     self._check_schema()
                 except Exception as exc:
                     self._failed(db, SCHEMA, exc)
@@ -483,6 +501,41 @@ class AnalyticsSync(PeriodicTask):
             self._client = self.client_factory(self.settings)
         return self._client
 
+    def _check_address(self) -> None:
+        """Refuse an address seen to be split. Only what was seen counts: a look that could
+        not finish stops nothing, and ends a refusal only once none has finished for
+        ``UNFINISHED_LOOK_SECONDS``: a look that can never finish must not hold the history
+        back until the purge drops it. ClickHouse being down is not such a time. One that
+        finishes ends it with more connections than the first had, as a miss would spread
+        more rows."""
+        connections = one_shard.CONNECTIONS_TO_CLEAR if self._split else one_shard.CONNECTIONS
+        unfinished_since, self._unfinished_since = self._unfinished_since, None
+        found = one_shard.look(self._connected(), self.settings, connections)  # may not connect
+        now = time.monotonic()
+        if found.error:
+            self._unfinished_since = now if unfinished_since is None else unfinished_since
+        unfinished_for = now - (self._unfinished_since or now)
+        if found.split_over:
+            self._split = found.problem()
+            raise HistorySplit(self._split)
+        if self._split and found.error and unfinished_for < UNFINISHED_LOOK_SECONDS:
+            raise HistorySplit(f"{self._split}; a look since could not finish ({found.error})")
+        was_split, self._split = bool(self._split), ""
+        self._looked_at = now
+        if found.error:
+            logger.log(
+                logging.WARNING if was_split else logging.INFO,
+                "Could not check that CLICKHOUSE_URL reaches one shard (%s)%s",
+                found.error,
+                (
+                    f": seen split, but no look finished for {unfinished_for / 60:.0f} minutes, "
+                    "so copying again"
+                    if was_split
+                    else ""
+                ),
+                extra={"event": "analytics_split_unchecked", "error_type": found.error},
+            )
+
     def _check_schema(self) -> None:
         found = schema.status(self._connected(), self.settings)
         if not found.ready:
@@ -493,6 +546,8 @@ class AnalyticsSync(PeriodicTask):
         self._schema_ready = True
 
     def _failed(self, db: Session, stream: str, exc: BaseException) -> None:
+        if isinstance(exc, HistorySplit):
+            stream = SPLIT
         self._failures += 1
         self._record_error(db, stream, exc)
         metrics.analytics_sync_errors_total.labels(stream=stream).inc()
@@ -502,11 +557,12 @@ class AnalyticsSync(PeriodicTask):
         now = time.monotonic()
         if now - self._last_failure_log >= FAILURE_LOG_SECONDS:
             self._last_failure_log = now
-            # A schema problem is ours to describe; any other message may hold row values.
-            reason = str(exc) if isinstance(exc, SchemaNotReady) else type(exc).__name__
+            # These two are ours to describe; any other message may hold row values.
+            ours = isinstance(exc, (SchemaNotReady, HistorySplit))
+            reason = str(exc) if ours else type(exc).__name__
             logger.warning(
-                "Analytics sync of %s failed (%s); retrying in %.0fs, Postgres keeps the rows",
-                stream,
+                "Analytics sync%s failed (%s); retrying in %.0fs, Postgres keeps the rows",
+                f" of {stream}" if stream in STREAMS else "",
                 reason,
                 self.interval_seconds,
                 extra={
@@ -590,7 +646,10 @@ class AnalyticsSync(PeriodicTask):
         """Before each batch goes, in the transaction that saves it as pending: a long copy
         keeps the lease fresh, and a manager that stalled past it sends nothing more. The
         next holder waits for this commit, so it finds the batch and resends it with its
-        token instead of making another of the same rows."""
+        token instead of making another of the same rows. The address is looked at again
+        first when that is due: here, so that an idle sync leaves ClickHouse alone."""
+        if time.monotonic() - self._looked_at >= SPLIT_LOOK_SECONDS:
+            self._check_address()
         kept = db.execute(
             update(AnalyticsSyncState)
             .where(AnalyticsSyncState.stream == LEASE, AnalyticsSyncState.owner == self.owner)
@@ -866,6 +925,14 @@ def stream_lags(db: Session) -> Dict[str, float]:
         oldest = db.execute(select(func.min(stream.ts)).where(stream.past(marks[name]))).scalar()
         lags[name] = max((now - oldest).total_seconds(), 0.0) if oldest is not None else 0.0
     return lags
+
+
+def address_split(db: Session) -> bool:
+    """Whether the sync stopped because its address is split: waiting for it is no use."""
+    found = db.execute(
+        select(AnalyticsSyncState.last_error_type).where(AnalyticsSyncState.stream == LEASE)
+    ).scalar()
+    return found == HistorySplit.__name__
 
 
 def not_copied(db: Session) -> ColumnElement[bool]:

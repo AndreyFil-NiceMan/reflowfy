@@ -297,7 +297,7 @@ Pipelines and Executions are one full-width table. A click on a row opens the it
 - **A pipeline and a run have no page of their own**; the panel holds everything. A run (`ExecutionPanel`) opens over whatever page or panel links to it (`RunLink`, `runAddress`), so the reader never leaves where they were: from Errors at its errors, from a job link at that job. An old `/executions/<id>` link opens it over the list.
 
 ### Level notices and the synced stamp
-`NeedsLevel` replaces a panel the deployment cannot fill with one line of what it would show, what it needs, and a link to Settings. `SyncedAgo` is a muted "synced N s ago" with a history icon, shown only when history is on.
+`NeedsLevel` replaces a panel the deployment cannot fill with one line of what it would show, what it needs, and a link to Settings. `SyncedAgo` is a muted "synced N s ago" with a history icon, shown only when history is on. When the sync found that the history is split over several servers (`HistorySplit`), it says so in red instead, and the System page says what to do.
 
 ### Job steps
 One list in the job panel: a row per step with its records in and out, a time bar and how long it took. The bar starts where the step began. The step that failed is red and open; a declined one is muted. Select a row for its details.
