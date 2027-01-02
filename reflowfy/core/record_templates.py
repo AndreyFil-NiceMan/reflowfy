@@ -68,6 +68,16 @@ def lookup(record: Any, path: str) -> Any:
     return value
 
 
+def field_value(record: Any, path: str) -> Any:
+    """The value at ``path`` with its own type, in the record or else under ``data``, where a
+    source puts what it fetched. ``KeyError`` when neither has it."""
+    for place in (record, lookup(record, "data")):
+        value = lookup(place, path)
+        if value is not _MISSING:
+            return value
+    raise KeyError(path)
+
+
 def key_value(record: Any, path: str) -> Optional[str]:
     """What identifies ``record``, for a person: its value at ``path``, looked up under
     ``data`` too, where a source puts what it fetched. None when it has none there."""

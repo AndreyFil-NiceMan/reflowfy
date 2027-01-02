@@ -14,7 +14,7 @@ A pipeline subclasses `AbstractPipeline[MyParams]` and sets a `name`. Registrati
 | `record_rate_windowed_routing` | `False` | `True`: `define_destination` and routing may be asked again for each part of a parked job. |
 | `config` | empty dict | Free-form pipeline configuration. |
 | `enable_duplicate_records` | `True` | `False` turns on per-record content dedup ([limits-and-duplicates.md](limits-and-duplicates.md)). |
-| `dedup_key` | none | Field name, or `staticmethod(lambda record, params: ...)`, naming what identifies a record. Needs `enable_duplicate_records = False`. |
+| `dedup_key` | none | Field name (looked up in the record, then under `data`; a dotted path works), or `staticmethod(lambda record, params: ...)`, naming what identifies a record. Needs `enable_duplicate_records = False`. |
 | `job_retry` | none | A `JobRetryConfig`: retry failed jobs with backoff. |
 | `record_key` | none | The field (dots allowed) that names a record in a step's errors, the logs and the console: `(order_id 123)`. |
 | `record_type` | none | A `TypedRecord[...]` checked right after fetch. |

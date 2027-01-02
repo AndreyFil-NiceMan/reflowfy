@@ -70,8 +70,11 @@ class OrdersPerTenant(AbstractPipeline[TenantParams]):
 ```
 
 A callable gets `(record, runtime_params)` — use the params when part of the identity lives only
-there — and must be wrapped in `staticmethod` in a class body. A missing field fails the job
-(`KeyError`) instead of sending unchecked. A key that leaves a field out means a change to that
+there — and must be wrapped in `staticmethod` in a class body. A field's name is looked up in the
+record, then under `data` (`record_templates.field_value`; the record's own field first and the
+value's type kept, or stored hashes change). A missing field fails the job (`KeyError`) instead of
+sending unchecked, and `testing/runner.execute` reads every record's key too, so `reflowfy test`
+and `run_pipeline` fail as the worker would. A key that leaves a field out means a change to that
 field is **not** resent until the claim expires. `dedup_key` with `enable_duplicate_records = True`
 raises in `__init__`. Two traps: per-job params count, so jobs tagged differently (`job(rows,
 slice="a")`) never dedup against each other; and an `api_destination` whose body carries the records

@@ -1,0 +1,45 @@
+feature = "A dedup_key is found under data, and checked by reflowfy test"
+no_plan = "a bug fix: dedup_key = 'id' on records a source wrapped in data passed reflowfy test and then failed every job"
+
+[[cover]]
+what = """A dedup_key field the record does not have itself is read under data, with its own type; the
+record's own field comes first, so stored hashes still match. A field that is nowhere fails the job as before."""
+crosses = "nothing"
+source = [
+    "reflowfy/core/record_templates.py",
+    "reflowfy/execution/content_dedup.py",
+    "reflowfy/core/abstract_pipeline.py",
+]
+unit = [
+    "tests/unit/test_content_dedup.py::test_a_field_is_found_under_data_and_keeps_its_type",
+    "tests/unit/test_content_dedup.py::test_the_records_own_field_comes_before_the_one_under_data",
+    "tests/unit/test_content_dedup.py::test_a_field_that_is_nowhere_still_fails",
+    "tests/unit/test_content_dedup.py::test_a_record_that_is_no_dict_is_still_asked_itself",
+]
+e2e = ["tests/e2e/test_record_dedup.py::TestRecordDedup::test_a_key_under_data_is_found"]
+
+[cover.guards]
+"tests/unit/test_content_dedup.py::test_the_records_own_field_comes_before_the_one_under_data" = "what must stay: another value would change stored hashes and send every record again"
+"tests/unit/test_content_dedup.py::test_a_field_that_is_nowhere_still_fails" = "what must stay: a record without the key is never sent unchecked"
+"tests/unit/test_content_dedup.py::test_a_record_that_is_no_dict_is_still_asked_itself" = "what must stay: a mapping of the author's own is still read by its own rules"
+
+[cover.observability]
+none = "no new outcome: the record is claimed and counted as any other, and a missing key is still the job's error"
+
+[[cover]]
+what = """reflowfy test and run_pipeline read the dedup_key of every record, sent or not, and fail with the
+worker's own error when one lacks it"""
+crosses = "nothing"
+source = ["reflowfy/testing/runner.py"]
+unit = [
+    "tests/unit/test_testing_toolkit.py::TestDedupKey::test_a_record_without_the_key_fails_the_run",
+    "tests/unit/test_testing_toolkit.py::TestDedupKey::test_a_key_function_gets_the_record_and_the_params",
+    "tests/unit/test_testing_toolkit.py::TestDedupKey::test_a_field_under_data_and_no_key_at_all_pass",
+]
+e2e = ["tests/e2e/cli/test_dedup_key.py::test_a_dedup_key_is_checked_before_anything_is_sent"]
+
+[cover.guards]
+"tests/unit/test_testing_toolkit.py::TestDedupKey::test_a_field_under_data_and_no_key_at_all_pass" = "what must stay: a test run that production would finish still passes"
+
+[cover.observability]
+none = "a check of the author's own test run: the error is printed, and is on result.error"

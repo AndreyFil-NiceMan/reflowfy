@@ -1,3 +1,5 @@
+from collections import UserDict
+
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from reflowfy.store.models import Base
@@ -257,6 +259,35 @@ def test_a_field_key_ignores_the_other_fields():
 def test_a_missing_key_field_raises_naming_it():
     with pytest.raises(KeyError, match="dedup_key 'order_id': a record has no field 'order_id'"):
         record_identity({"id": 1}, "order_id", {})
+
+
+@pytest.mark.parametrize(
+    ("record", "key", "identity"),
+    [
+        ({"data": {"id": 7}}, "id", 7),  # a number stays one: stored hashes are of it
+        ({"data": {"id": [1, 2]}}, "id", [1, 2]),
+        ({"data": {"customer": {"id": 7}}}, "customer.id", 7),
+        ({"customer": {"id": 7}}, "customer.id", 7),
+    ],
+)
+def test_a_field_is_found_under_data_and_keeps_its_type(record, key, identity):
+    assert record_identity(record, key, {}) == identity
+
+
+@pytest.mark.parametrize("own", [1, None, "", {"a": 1}])
+def test_the_records_own_field_comes_before_the_one_under_data(own):
+    """As before the look under ``data``: a stored hash of this record must still match."""
+    assert record_identity({"id": own, "data": {"id": 2}}, "id", {}) == own
+
+
+@pytest.mark.parametrize("record", [{"data": {"x": 1}}, {"data": "id"}, {"data": None}])
+def test_a_field_that_is_nowhere_still_fails(record):
+    with pytest.raises(KeyError, match="dedup_key 'id': a record has no field 'id'"):
+        record_identity(record, "id", {})
+
+
+def test_a_record_that_is_no_dict_is_still_asked_itself():
+    assert record_identity(UserDict({"id": 3}), "id", {}) == 3
 
 
 def test_a_key_function_missing_a_key_names_the_function_and_the_key():

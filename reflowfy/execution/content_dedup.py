@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy import Table, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from reflowfy.core.record_templates import field_value
 from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
 from reflowfy.core.secrets import SecretRef, names_credential, without_secrets
 from reflowfy.core.serialization import to_json_safe
@@ -188,14 +189,16 @@ class DedupKeyMissing(KeyError):
 def record_identity(record: Any, dedup_key: Optional[DedupKey], runtime_params: Any) -> Any:
     """What identifies one record for dedup: the whole record, one field, or a key function.
 
-    A ``str`` key is looked up in the record (``KeyError`` if missing — the job fails
-    rather than sending unchecked); a callable gets ``(record, runtime_params)``.
+    A ``str`` key is looked up in the record, then under ``data`` (``KeyError`` if missing —
+    the job fails rather than sending unchecked). The record's own field comes first and values
+    keep their type: stored hashes are of them. A callable gets ``(record, runtime_params)``.
     """
     if dedup_key is None:
         return to_json_safe(record)
     if isinstance(dedup_key, str):
         try:
-            return to_json_safe(record[dedup_key])
+            plain = isinstance(record, dict)
+            return to_json_safe(field_value(record, dedup_key) if plain else record[dedup_key])
         except KeyError:
             # The bare KeyError said only "'order_id'".
             raise DedupKeyMissing(
