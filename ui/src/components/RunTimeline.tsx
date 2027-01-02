@@ -1,7 +1,7 @@
 import { Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
-import type { Counted } from '../api/runs'
+import type { Counted, Told } from '../api/runs'
 import { useSettled } from '../lib/settled'
 import type { Execution, Pipeline, Schedule } from '../api/types'
 import { clock, countdown, duration, num, plural, rate } from '../lib/format'
@@ -66,7 +66,10 @@ interface Row {
   folder: string
   runs: Execution[]
   fires: Fire[]
-  totals: Totals
+  /** As the server counted them; null: it has not yet. */
+  totals: Totals | null
+  /** Whether jobs failed in the range. */
+  failing: boolean
   active: boolean
   /** All its runs in the range had no jobs. */
   empty: boolean
@@ -79,7 +82,7 @@ interface Group {
 }
 
 /** Failing first, then running, then by name. */
-const byNeed = (name: string, rows: Row[]) => [rows.some((r) => r.totals.failed > 0), rows.some((r) => r.active), name] as const
+const byNeed = (name: string, rows: Row[]) => [rows.some((r) => r.failing), rows.some((r) => r.active), name] as const
 const inOrder = (a: ReturnType<typeof byNeed>, b: ReturnType<typeof byNeed>) => Number(b[0]) - Number(a[0]) || Number(b[1]) - Number(a[1]) || a[2].localeCompare(b[2])
 
 const seconds = (t: number) => `${clock(t)}:${String(new Date(t).getSeconds()).padStart(2, '0')}`
@@ -87,8 +90,7 @@ const seconds = (t: number) => `${clock(t)}:${String(new Date(t).getSeconds()).p
  * Ctrl + scroll and the keys change the range, which the page holds. */
 export function RunTimeline({
   runs,
-  counted,
-  counting,
+  counted: { data: counted, counting },
   note,
   pipelines,
   schedules,
@@ -98,9 +100,7 @@ export function RunTimeline({
   onOpen,
 }: {
   runs: Execution[]
-  counted: Counted | null
-  /** The range is still being counted: `counted` is of the one before. */
-  counting: boolean
+  counted: Told<Counted>
   note?: ReactNode
   pipelines: Pipeline[]
   schedules: Schedule[]
@@ -152,13 +152,16 @@ export function RunTimeline({
   const rows: Row[] = [...names].map((name) => {
     const all = byPipeline.get(name) ?? []
     const mine = all.filter((e) => !hidden.has(kindOf(e)))
+    // The server names only the pipelines that finished a job.
+    const totals = counted && (counted.pipelines.get(name) ?? NOTHING)
     return {
       name,
       folder: catalog.get(name)?.folder ?? '',
       runs: mine,
       fires: hidden.has('scheduled') ? [] : (fires.get(name) ?? []).toSorted((a, b) => a.at - b.at),
-      // The server names only the pipelines that finished a job.
-      totals: counted ? (counted.pipelines.get(name) ?? NOTHING) : totalsOf(all, view, now),
+      totals,
+      // By its runs until then, so the rows do not change places once it is counted.
+      failing: (totals ?? totalsOf(all, view, now)).failed > 0,
       active: mine.some((e) => !e.completed_at),
       empty: all.length > 0 && all.every((e) => kindOf(e) === 'empty'),
     }
@@ -583,7 +586,7 @@ function usePointed(): Pointed {
 /** A folder of pipelines: closed, it says when any of them ran and whether one failed. */
 function FolderRow({ group, closed, fixed, dim, view, width, now, onToggle }: { group: Group; closed: boolean; fixed: boolean; dim: boolean; view: Window; width: number; now: number; onToggle: () => void }) {
   const { folder, rows } = group
-  const totals = rows.reduce((sum, r) => added(sum, r.totals), NOTHING)
+  const totals = rows.reduce<Totals | null>((sum, r) => sum && r.totals && added(sum, r.totals), NOTHING)
   return (
     <div className={`rt-row rt-folder${dim ? ' is-dim' : ''}`} data-folder={folder}>
       <div className="rt-name">
@@ -598,7 +601,8 @@ function FolderRow({ group, closed, fixed, dim, view, width, now, onToggle }: { 
   )
 }
 
-function End({ totals, empty = false }: { totals: Totals; empty?: boolean }) {
+function End({ totals, empty = false }: { totals: Totals | null; empty?: boolean }) {
+  if (!totals) return <div className="rt-end" />
   return (
     <div className="rt-end">
       <span className="fail num">{totals.failed > 0 && num(totals.failed)}</span>

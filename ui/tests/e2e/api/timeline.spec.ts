@@ -38,8 +38,16 @@ const range = (page: Page) => page.locator('.range-button')
 const filter = (page: Page) => page.getByRole('searchbox', { name: 'Filter pipelines' })
 const tip = (page: Page) => page.locator('.rt-tip')
 
+/** What the manager counts of `runs`, all their jobs in the range. */
+const finished = (runs: ExecutionRow[]) =>
+  [...new Set(runs.map((e) => e.pipeline_name))].map((pipeline) => {
+    const sum = (of: (e: ExecutionRow) => number | null | undefined) => runs.filter((e) => e.pipeline_name === pipeline).reduce((n, e) => n + (of(e) ?? 0), 0)
+    return { pipeline, completed: sum((e) => e.jobs_completed), failed: sum((e) => e.jobs_failed), deduplicated: 0, records_out: 0 }
+  })
+
 async function show(page: Page, api: FakeApi, server: Served, runs: ExecutionRow[], route = '/') {
   api.db.executions = runs
+  api.db.timeline!.pipelines = finished(runs)
   await open(page, route, server)
   if (runs.length) await expect(page.locator('.rt-bar').first()).toBeVisible()
   // That note takes a line of its own: the rows move up when it goes.

@@ -600,8 +600,8 @@ export interface FakeApi {
     archive: A.ArchivedRun[]
     /** `/stats/errors` groups; null: 404, as a manager from before the route. */
     day: { groups: A.ErrorGroup[] } | null
-    /** `/stats/timeline`; null: 404, as a manager from before the route (the console counts its
-     * runs). */
+    /** `/stats/timeline`, nothing counted unless a test says so; null: 404, as a manager from before
+     * the route. */
     timeline: A.JobsTimeline | null
     /** `/system/health`; null: 404, as a manager from before the route. */
     health: A.SystemHealth | null
@@ -724,6 +724,8 @@ function countJobs(jobs: A.JobRow[], c: Call): A.JobCounts {
   return { total: passingJobs(jobs, c).length, states: count(passingJobs(jobs, c, 'state'), (j) => j.state), error_types: count(passingJobs(jobs, c, 'error'), errorTypeOf) }
 }
 
+const NO_JOBS = { completed: 0, failed: 0, deduplicated: 0, records_out: 0 }
+
 export function deployment(opts: { token?: string | null; seed?: boolean } = {}): FakeApi {
   const seed = opts.seed ?? true
   const failures: { method: string; route: RegExp; status: number; body: unknown }[] = []
@@ -789,7 +791,15 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
         : [],
       archive: [],
       day: { groups: [] },
-      timeline: null,
+      timeline: {
+        since: ago(360),
+        until: ago(0),
+        step_seconds: 60,
+        total: NO_JOBS,
+        before: NO_JOBS,
+        buckets: [],
+        pipelines: [],
+      },
       health: null,
       history: null,
       searchable: null,
