@@ -182,7 +182,8 @@ through `FORWARDED`, which reads a whole answer first).
   It cannot stop a Back to an address set past it: never write `location` or `history`.
 - The Overview's jobs and errors of a range both go through `useTold` (`api/runs.ts`): one rule for the
   store (the history once the range reaches back a day, Postgres else), one interval, and no number
-  until the server has one. The runs in hand are drawn, never added up; only the demo counts its own.
+  until the server has one. A 503 of the history sets `history_down` for the whole page: what Postgres
+  holds whole is then read there (`usePostgresInstead`), until `useHistoryBack` hears it again. The runs in hand are drawn, never added up; only the demo counts its own.
 - The Overview keeps its last read of runs for a page come back to (`kept` in `api/runs.ts`) and asks
   for what is open or ended since (`active_since`). An open run that is not in that answer was purged.
 - **The console's parts are shadcn/ui** (`ui/src/components/ui`, on Base UI and Tailwind 4), for a

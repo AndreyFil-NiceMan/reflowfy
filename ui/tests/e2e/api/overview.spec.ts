@@ -363,6 +363,18 @@ test.describe('the errors of the range', () => {
     await expect(page).toHaveURL(/#\/errors\?range=30d$/)
   })
 
+  test('lead to no range that the Errors page refuses', async ({ page, api, server }) => {
+    const all = errors(page).getByRole('link', { name: 'All errors' })
+    // The oldest hours kept: up to a minute over a day.
+    await open(page, `/?from=${NOW - DAY - 30_000}&to=${NOW - 20 * HOUR}`, server)
+    await expect(range(page)).toContainText('Yesterday')
+    await expect(all).toHaveAttribute('href', '#/errors')
+    api.db.history = history({ status: { ...history().status, max_range_days: 14 } })
+    await page.goto('about:blank')
+    await open(page, `/?from=${NOW - 10 * DAY}&to=${NOW - 9 * DAY}`, server)
+    await expect(all).toHaveAttribute('href', '#/errors?range=7d')
+  })
+
   test('stay, faded, while another range is read, and stay when they cannot be read again', async ({ page, api, server }) => {
     const pass = await goOn(page, api)
     api.db.day = { groups }
@@ -814,6 +826,41 @@ test.describe('with history', () => {
     expect(api.sent('GET', /^\/stats\/(timeline|errors)$/).filter((c) => c.query.step || c.query.parts)).toHaveLength(0)
   })
 
+  test('has its last day from Postgres, jobs and errors together, while ClickHouse is away', async ({ page, api, server }) => {
+    const pass = await goOn(page, api)
+    api.db.history = week()
+    api.db.timeline = counted({ total: counts(995, 5) })
+    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 5 })] }
+    api.db.executions = [run('here', 100, 90)]
+    // Only one of the reads fails: the other does not stay with the history.
+    const heal = api.fail('GET', /^\/analytics\/errors$/, 503, { detail: 'ClickHouse did not answer' })
+    await open(page, '/?last=86400000', server)
+    await pass(300)
+    await expect(figure(page, 'Failed')).toHaveText('Failed5')
+    await expect(errors(page).getByRole('row')).toHaveCount(2)
+    await expect(errors(page)).toContainText('KeyError')
+    const note = page.getByText('The run history (ClickHouse) does not answer. This range is read from Postgres, which still holds the last 24 hours.')
+    await expect(note).toBeVisible()
+    await pass(300)
+    await expect(timeline(page)).not.toContainText('could not be read')
+
+    // A longer range is not whole there, and says that it could not be read.
+    await quick(page, 'Last 7 days')
+    await pass(300)
+    await expect(errors(page)).toContainText('The errors could not be read')
+    await expect(note).toHaveCount(0)
+    await quick(page, 'Last 24 hours')
+    await pass(300)
+    await expect(note).toBeVisible()
+
+    heal()
+    await pass(15_500)
+    await expect(note).toHaveCount(0)
+    await pass(300)
+    await expect(figure(page, 'Failed')).toHaveText('Failed30was 30')
+    await expect(errors(page)).toContainText('SourceError')
+  })
+
   test('says what of it cannot be read when ClickHouse does not answer, and shows what is in hand', async ({ page, api, server }) => {
     api.db.history = week()
     api.db.executions = [run('here', 100, 90)]
@@ -826,6 +873,29 @@ test.describe('with history', () => {
     await expect(jobs(page).getByRole('alert')).toHaveText('The jobs of this range could not be read: ClickHouse did not answer')
     await expect(figure(page, 'Finished')).toHaveText('Finished—')
   })
+})
+
+test.describe('hours of the history, half an hour off those of the reader', () => {
+  test.use({ timezoneId: 'Asia/Kolkata' })
+  const utc = (time: string) => Date.parse(`2026-12-16T${time}Z`)
+  const hours = (...all: [string, number][]) =>
+    history({ overview: { ...history().overview, jobs: 286, jobs_by_outcome: { completed: 286 }, failures: 0, hourly: all.map(([time, completed]) => ({ hour: new Date(utc(time)).toISOString(), jobs: { completed }, records_out: 1 })) } })
+
+  for (const [what, hour, from, to, shown] of [
+    ['minutes', '01:00', '01:36', '01:56', '06:30 – 07:30'],
+    // Wide bars are put together from hours, which they must not cut.
+    ['days', '02:00', '02:40', '', '06:30 – 08:30'],
+  ] as const)
+    test(`are all drawn, each where it was, over ${what}`, async ({ page, api, server }) => {
+      api.db.history = hours([hour, 286])
+      await open(page, `/?from=${utc(from)}&to=${to ? utc(to) : utc(from) + 5 * DAY}`, server)
+      await expect(figure(page, 'Finished')).toContainText('Finished286')
+      await expect(jobs(page)).toContainText('peak 286 per')
+      const bars = jobs(page).locator('.jobs-bar')
+      await expect(bars).toHaveCount(1)
+      await bars.hover()
+      await expect(tip(page)).toContainText(`${shown}Jobs finished286`)
+    })
 })
 
 test.describe('the last run of every pipeline', () => {

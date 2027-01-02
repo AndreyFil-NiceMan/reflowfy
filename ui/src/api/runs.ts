@@ -7,10 +7,11 @@ import { isOpen } from '../lib/states'
 import type { Bucket, Totals, Window } from '../lib/timeline'
 import { DAY, HOUR, MIN, NOTHING, added, floorTo, isIn, jobsIn, jobsOverTime, totalsOf } from '../lib/timeline'
 import { errorsFromManager, errorsOf, type ErrorRow } from './errorRows'
-import { call, isSignedOut, onDropToken, serverNow } from './client'
+import { ApiError, call, isSignedOut, onDropToken, serverNow } from './client'
 import * as historyRead from './history'
 import { useLevelKnown } from './level'
 import * as live from './live'
+import { commit } from './state'
 import { useMaxRangeDays, useStore } from './store'
 import type { Execution } from './types'
 import { useHistory } from './useHistory'
@@ -36,6 +37,12 @@ export function useReach(): number {
   const maxDays = useMaxRangeDays()
   if (!known) return ANY
   return history ? maxDays * DAY - 10 * MIN : DAY
+}
+
+/** Whether Postgres stands in for a ClickHouse that does not answer: only for what it holds whole. */
+export function usePostgresInstead([from]: Window, now: number): boolean {
+  const down = useStore((s) => s.source === 'live' && s.history !== null && s.history_down)
+  return down && from >= now - DAY
 }
 
 interface Read {
@@ -101,8 +108,10 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
   const inStore = useStore((s) => s.executions)
   const liveMode = useStore((s) => s.source === 'live')
   const asked = useStore((s) => s.history_asked)
-  const history = useStore((s) => s.source === 'live' && s.history !== null)
-  const reach = useReach()
+  const instead = usePostgresInstead([from, to], now)
+  const history = useStore((s) => s.source === 'live' && s.history !== null) && !instead
+  const furthest = useReach()
+  const reach = instead ? DAY : furthest
   // What the first read here adds to; shown until then.
   const [back] = useState(keptRead)
   const [read, setRead] = useState<Read | null>(back && { ...back, done: false })
@@ -228,8 +237,14 @@ export interface Told<T> {
 /** What following the clock costs the server: one read this long after the last, whichever store it is. */
 const AGAIN_MS = 10_000
 
+/** Said for the whole page, so all that is shown of a range moves to Postgres together. */
+function away(err: unknown): never {
+  if (err instanceof ApiError && err.status === 503) commit({ history_down: true })
+  throw err
+}
+
 /** What the server says about a window, which the runs in hand never stand in for. A window that
- * reaches back a day is the history's, where there is one, any other Postgres's: one rule, for two
+ * reaches back a day is the history's, where there is one that answers, any other Postgres's: one rule, for two
  * numbers of the same window must come from the same store. `ofRuns` counts the demo's runs, and the
  * nothing that finished in a range that has not begun. */
 function useTold<T>(
@@ -242,12 +257,14 @@ function useTold<T>(
 ): Told<T> {
   const live = useStore((s) => s.source === 'live')
   const known = useLevelKnown()
-  const history = useStore((s) => s.source === 'live' && s.history !== null)
   const synced = useStore((s) => s.synced_at)
   const reach = useReach()
   const { start, end, key: name, since } = askedOf(window, following, now, reach)
   const old = start <= now - DAY
-  const key = `${what} ${old && history} ${name}`
+  const history = useStore((s) => s.source === 'live' && s.history !== null)
+  const instead = usePostgresInstead(window, now)
+  const byHistory = history && old && !instead
+  const key = `${what} ${byHistory} ${name}`
   // Zooming with the wheel passes through many windows: the one it stops at is asked about.
   const settled = useSettled(key) === key
   // The server refuses a start after its now.
@@ -256,12 +273,12 @@ function useTold<T>(
     key,
     () => {
       const clock = serverNow()
-      return old && history ? load.history(since(clock), end, clock - reach) : load.manager(since(clock), end)
+      return byHistory ? load.history(since(clock), end, clock - reach).catch(away) : load.manager(since(clock), end)
     },
     ofRuns,
     !live || (begun && settled && (known || !old)),
     // Hours that have passed are read once, but for what the history had still to be given of them.
-    (data) => (data !== null && end !== null && !(old && history && end > synced) ? null : AGAIN_MS),
+    (data) => (data !== null && end !== null && !(byHistory && end > synced) ? null : AGAIN_MS),
   )
   const counting = live && begun && (!settled || (!known && old) || read.loading)
   const [last, setLast] = useState<T | null>(null)
@@ -374,4 +391,21 @@ function countedOfRuns(all: Execution[], window: Window, now: number, reach: num
 export function useCounted(window: Window, following: boolean, runs: Execution[], now: number): Told<Counted> {
   const reach = useReach()
   return useTold('counted', window, following, now, { manager: countedByManager, history: countedByHistory }, () => countedOfRuns(runs, window, now, reach))
+}
+
+const PROBE_MS = 15_000
+
+/** Asks a ClickHouse that was away for all the Overview has of it: one read may be answered while
+ * another still is not, and the page would go back and forth between the two stores. */
+export function useHistoryBack() {
+  const down = useStore((s) => s.source === 'live' && s.history !== null && s.history_down)
+  useEffect(() => {
+    if (!down) return
+    const t = window.setInterval(() => {
+      if (document.hidden) return
+      const from = serverNow() - DAY
+      void Promise.all([countedByHistory(from, null, from), historyErrors(from, null)]).then(() => commit({ history_down: false }), () => undefined)
+    }, PROBE_MS)
+    return () => window.clearInterval(t)
+  }, [down])
 }

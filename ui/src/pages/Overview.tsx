@@ -3,8 +3,8 @@ import { Link } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'
 import type { ErrorRow } from '../api/errorRows'
 import { useLevel } from '../api/level'
-import { useCounted, useErrorsIn, useReach, useRuns } from '../api/runs'
-import { useStatsOf, useStore } from '../api/store'
+import { useCounted, useErrorsIn, useHistoryBack, usePostgresInstead, useReach, useRuns } from '../api/runs'
+import { useMaxRangeDays, useStatsOf, useStore } from '../api/store'
 import type { Execution } from '../api/types'
 import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
@@ -15,7 +15,7 @@ import { RunPanel } from '../components/RunPanel'
 import { RunTimeline } from '../components/RunTimeline'
 import { TimeRangeBar, rangeText, useTimeRange } from '../components/TimeRangeBar'
 import { dayClock, fewNames, num } from '../lib/format'
-import { RANGE_HOURS, type RangeKey } from '../lib/range'
+import { RANGE_HOURS, rangeAllowed, type RangeKey } from '../lib/range'
 import { HOUR, isIn, type Window } from '../lib/timeline'
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { buttonVariants } from '@/components/ui/button'
@@ -29,6 +29,8 @@ export function Overview() {
   const { now } = time
   const read = useRuns(time.window, now)
   const counted = useCounted(time.window, time.following, read.runs, now)
+  const instead = usePostgresInstead(time.window, now)
+  useHistoryBack()
   const [opened, setOpened] = useState<Execution | null>(null)
   const [look, setLook] = useState<string[] | null>(null)
   useStatsOf(read.runs.filter((e) => isIn(e, time.window, now)))
@@ -55,6 +57,11 @@ export function Overview() {
         <h1>Overview</h1>
         <TimeRangeBar time={time} history={history} />
       </div>
+      {instead && (
+        <p role="status" className="text-sm text-warn">
+          The run history (ClickHouse) does not answer. This range is read from Postgres, which still holds the last 24 hours.
+        </p>
+      )}
       <JobsFinished counted={counted} time={time} />
       <RunTimeline
         runs={read.runs}
@@ -75,8 +82,11 @@ export function Overview() {
 
 function Errors({ window: view, following, label, runs, now, onLook }: { window: Window; following: boolean; label: string; runs: Execution[]; now: number; onLook: (pipelines: string[] | null) => void }) {
   const { data: rows, counting, error } = useErrorsIn(view, following, runs, now)
-  const back = now - view[0]
-  const range = (Object.keys(RANGE_HOURS) as RangeKey[]).find((r) => back <= RANGE_HOURS[r] * HOUR) ?? '30d'
+  const { history } = useLevel()
+  const maxDays = useMaxRangeDays()
+  // The shortest range of the Errors page that holds this one, or the longest it has here.
+  const ranges = (Object.keys(RANGE_HOURS) as RangeKey[]).filter((r) => rangeAllowed(r, history, maxDays))
+  const range = ranges.find((r) => now - view[0] <= RANGE_HOURS[r] * HOUR) ?? ranges.at(-1)
   return (
     <Card render={<section />} aria-labelledby="h-errors" data-guide="errors">
       <CardHeader>

@@ -15,7 +15,7 @@ export function JobsFinished({ counted: { data: counted, counting, error }, time
   const { window: view, now } = time
   const [from, to] = view
   const [track, width] = useWidth()
-  const [over, setOver] = useState<{ bucket: Bucket; x: number; y: number } | null>(null)
+  const [over, setOver] = useState<{ bucket: Bar; x: number; y: number } | null>(null)
 
   const x = (t: number) => ((t - from) / (to - from)) * width
   const total = counted?.total
@@ -23,7 +23,7 @@ export function JobsFinished({ counted: { data: counted, counting, error }, time
   const compare = before && before.done + before.failed > 0 ? before : null
 
   const step = Math.max(counted?.step ?? 0, stepFor(to - from, Math.min(90, width / 9)))
-  const buckets = gathered(counted?.buckets ?? [], step).filter((b) => b.at < to && nextStep(b.at, step) > from)
+  const buckets = (counted ? gathered(counted, step) : []).filter((b) => b.at < to && b.end > from)
   // The parts of a newly picked range that the last count did not reach: not known yet, which is not zero.
   const end = Math.min(to, now)
   const unknown: { side: string; at: Window }[] = []
@@ -77,7 +77,7 @@ export function JobsFinished({ counted: { data: counted, counting, error }, time
             {buckets.map((b) => {
               const jobs = b.done + b.failed
               const left = Math.max(0, x(b.at))
-              const right = Math.min(width, x(Math.min(nextStep(b.at, step), Math.max(now, b.at + 1))))
+              const right = Math.min(width, x(Math.min(b.end, Math.max(now, b.at + 1))))
               if (jobs < 0.05 || right <= 0) return null
               return (
                 <div
@@ -100,7 +100,7 @@ export function JobsFinished({ counted: { data: counted, counting, error }, time
       {over && (
         <ChartTip x={over.x} y={over.y}>
           <b>
-            {at(over.bucket.at)} – {(step >= DAY ? at : clock)(nextStep(over.bucket.at, step))}
+            {at(over.bucket.at)} – {(step >= DAY ? at : clock)(over.bucket.end)}
           </b>
           <Facts of={[['Jobs finished', num(Math.round(over.bucket.done + over.bucket.failed))], ['Failed', over.bucket.failed >= 0.5 ? bad(over.bucket.failed) : '0']]} />
           {counted?.spread && <p className="muted">A run's jobs are spread evenly over the time it took.</p>}
@@ -110,13 +110,19 @@ export function JobsFinished({ counted: { data: counted, counting, error }, time
   )
 }
 
-/** Buckets put together into longer steps. */
-function gathered(parts: Bucket[], step: number): Bucket[] {
-  const out = new Map<number, Bucket>()
-  for (const h of parts) {
-    const start = floorTo(h.at, step)
-    const b = out.get(start) ?? { at: start, done: 0, failed: 0 }
-    out.set(start, { at: start, done: b.done + h.done, failed: b.failed + h.failed })
+interface Bar extends Bucket {
+  end: number
+}
+
+/** Buckets put together into longer steps of the reader's clock, or as far off it as the buckets
+ * are: the history's hours begin at half past in India, and no bar may cut one. */
+function gathered({ buckets, step: counted }: Counted, step: number): Bar[] {
+  const out = new Map<number, Bar>()
+  for (const h of buckets) {
+    const off = h.at - floorTo(h.at, counted)
+    const start = floorTo(h.at - off, step)
+    const b = out.get(start) ?? { at: start + off, end: nextStep(start, step) + off, done: 0, failed: 0 }
+    out.set(start, { ...b, done: b.done + h.done, failed: b.failed + h.failed })
   }
   return [...out.values()]
 }
