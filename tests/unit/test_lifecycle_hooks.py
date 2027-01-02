@@ -44,7 +44,7 @@ class _Calls:
         self.calls: List[Any] = []
         self.lock = threading.Lock()
         self.raise_error: Optional[BaseException] = None
-        self.sleep = 0.0
+        self.held: Optional[threading.Event] = None
         self.chain: Optional[Dict[str, Any]] = None
 
 
@@ -66,8 +66,8 @@ class _HookPipeline(AbstractPipeline[RuntimeParams]):
     def _record(self, kind: str, summary: ExecutionSummary, params: Any) -> None:
         with CALLS.lock:
             CALLS.calls.append((kind, summary, dict(params)))
-        if CALLS.sleep:
-            time.sleep(CALLS.sleep)
+        if CALLS.held is not None:
+            CALLS.held.wait(30)
         if CALLS.raise_error is not None:
             raise CALLS.raise_error
         if CALLS.chain is not None:
@@ -326,14 +326,17 @@ def test_a_hook_that_calls_sys_exit_does_not_end_the_manager(db, engine) -> None
 
 def test_a_hook_that_runs_too_long_is_reported(db, engine, monkeypatch) -> None:
     monkeypatch.setenv("HOOK_TIMEOUT_SECONDS", "0.05")
-    CALLS.sleep = 3.0  # far beyond the timeout, so a loaded machine still tells them apart
+    held = CALLS.held = threading.Event()
     _execution(db, "completed")
 
-    started = time.time()
     lifecycle.fire_execution_hooks(engine, "e")
 
-    assert time.time() - started < 2.0  # the hook's 3 s are never waited out
+    [hook] = [t for t in threading.enumerate() if t.name == "hook-e"]  # it was not waited out
     assert _row(db).hook_error == "on_execution_complete timed out after 0.05s"
+    # It ends here: left asleep, it woke up in a later test and did what that one's hooks do.
+    held.set()
+    hook.join(10)
+    assert not hook.is_alive()
 
 
 # ----- every terminal transition fires them ------------------------------------------------
