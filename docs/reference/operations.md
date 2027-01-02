@@ -8,7 +8,7 @@
 - **Execution stats:** `/executions/{id}/stats` reports checkpoints, `jobs_cancelled`, `jobs_retry_scheduled`, hooks, `parent_execution_id`, `depth`, `child_pipelines`.
 
 - **Traces** (`OTEL_EXPORTER_OTLP_ENDPOINT`): a trace per job with a span per step; failed and slow jobs are kept, others sampled. No record values.
-- **History** (`ANALYTICS_ENABLED`, a ClickHouse you run): runs and jobs stay readable in the console and `/analytics/...` after PostgreSQL's copy is purged (`EXECUTION_RETENTION_HOURS`).
+- **History** (`ANALYTICS_ENABLED`, a ClickHouse you run): runs and jobs stay readable in the console and `/analytics/...` after PostgreSQL's copy is purged (`EXECUTION_RETENTION_HOURS`). It lives in one shard: when `CLICKHOUSE_URL` is found to reach servers with different rows, the copy stops (`HistorySplit`) and the log, `analytics status` and the console say so.
 
 ## Deployment
 

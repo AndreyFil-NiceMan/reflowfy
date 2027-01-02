@@ -173,6 +173,26 @@ describe('System reads GET /analytics/status', () => {
   })
 })
 
+describe('System on a split history', () => {
+  it('says what is wrong and what to do', async () => {
+    const fake = fakeApi()
+    fake.db.history = history({ status: historyStatus({ last_error_type: 'HistorySplit', last_error_stream: 'split' }) })
+    await renderAt('/system')
+    await onSource('live')
+    expect(await within(region('History sync')).findByRole('alert')).toHaveTextContent(/points at one server, or at the replicas of one shard/)
+    expect(stat('History sync lag')).toHaveTextContent('stopped: the history is split')
+  })
+
+  it('says beside numbers from history that they change, in place of when it synced', async () => {
+    const fake = fakeApi()
+    fake.db.history = history({ status: historyStatus({ last_error_type: 'HistorySplit', last_error_stream: 'split' }) })
+    await renderAt('/errors')
+    await onSource('live')
+    expect(await screen.findByText(/history is split over several servers, so these numbers change/)).toBeInTheDocument()
+    expect(screen.queryByText(/synced \d+ s ago/)).toBeNull()
+  })
+})
+
 describe('System reads GET /analytics/system', () => {
   const telemetry = { status: historyStatus({ telemetry: true }) }
 

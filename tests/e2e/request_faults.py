@@ -108,15 +108,22 @@ def check_jobs_waiting_for_a_retry_hold_nobody(manager: httpx.Client) -> None:
     assert started.status_code == 202, started.text
     execution_id = started.json()["execution_id"]
     try:
-        deadline = time.time() + 45
-        jobs: List[Dict[str, Any]] = []
-        while time.time() < deadline and "completed" not in [j["state"] for j in jobs]:
+        # How fast a job is done depends on what else waits in the topic: the third only has
+        # to be sent while the two others wait. They wait a minute, and did hold it that long.
+        deadline = time.time() + 180
+        waiting: List[Dict[str, Any]] = []
+        sent = 0
+        while time.time() < deadline and not (len(waiting) == 2 and sent == 3):
             time.sleep(POLL_INTERVAL)
             jobs = manager.get(f"/executions/{execution_id}/jobs").json()
-        states = sorted(j["state"] for j in jobs)
-        assert states == ["completed", "pending", "pending"], jobs
-        waiting = [j for j in jobs if j["state"] == "pending"]
-        assert all(j["stats"]["retry_scheduled"] for j in waiting), waiting
+            sent = sum(j["state"] != "pending" or j["parked_sent"] is not None for j in jobs)
+            waiting = [
+                j
+                for j in jobs
+                if j["state"] == "pending" and (j["stats"] or {}).get("retry_scheduled")
+            ]
+            assert not any(j["state"] == "failed" for j in jobs), jobs
+        assert (len(waiting), sent) == (2, 3), jobs
         assert all(j["parked_sent"] is not None for j in waiting), waiting
     finally:
         manager.post(f"/executions/{execution_id}/cancel")

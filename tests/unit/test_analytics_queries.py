@@ -250,19 +250,32 @@ class TestAsking:
 class TestOverview:
     def test_hours_and_totals_by_outcome(self) -> None:
         hour = T0 - timedelta(hours=1)
-        queries, _ = asking(
+        by_hour = {"of_hour": 1, "pipeline_name": ""}
+        pipelines = [
+            {
+                "of_hour": 0,
+                "hour": hour,
+                "pipeline_name": f"p{n:02}",
+                "outcome": "failed",
+                "jobs": 1,
+                "records_out": 0,
+            }
+            for n in range(11)
+        ]
+        queries, client = asking(
             [
-                {"hour": hour, "outcome": "completed", "jobs": 3, "records_out": 30},
-                {"hour": hour, "outcome": "failed", "jobs": 1, "records_out": 0},
-                {"hour": T0, "outcome": "completed", "jobs": 4, "records_out": 8},
+                {**by_hour, "hour": hour, "outcome": "completed", "jobs": 3, "records_out": 30},
+                {**by_hour, "hour": hour, "outcome": "failed", "jobs": 1, "records_out": 0},
+                {**by_hour, "hour": T0, "outcome": "completed", "jobs": 4, "records_out": 8},
+                *pipelines,
             ],
-            [{"pipeline_name": "orders", "failures": 1}],
         )
         answer = queries.overview(WINDOW)
         assert answer["jobs"] == 8 and answer["failures"] == 1
         assert answer["jobs_by_outcome"] == {"completed": 7, "failed": 1}
         assert answer["records_out"] == 38 and answer["success_rate"] == 0.875
-        assert answer["top_failing"] == [{"pipeline": "orders", "failures": 1}]
+        assert len(client.asked) == 1  # one read, so the pipelines are those of the totals
+        assert answer["top_failing"] == [{"pipeline": f"p{n:02}", "failures": 1} for n in range(10)]
         assert answer["hourly"][0] == {
             "hour": hour.isoformat(),
             "jobs": {"completed": 3, "failed": 1},
@@ -270,7 +283,7 @@ class TestOverview:
         }
 
     def test_no_jobs_has_no_success_rate(self) -> None:
-        queries, _ = asking([], [])
+        queries, _ = asking([])
         answer = queries.overview(WINDOW)
         assert (answer["jobs"], answer["success_rate"], answer["hourly"]) == (0, None, [])
 
@@ -324,7 +337,7 @@ class TestTimeseries:
         queries, client = asking([{"at": T0, "value": 4}])
         answer = queries.timeseries("orders", "failures", "1h", WINDOW)
         sql, parameters = client.asked[0]
-        assert "rf.pipeline_hourly" in sql and "countMerge(jobs)" in sql
+        assert "rf.pipeline_hourly" in sql and "sum(jobs)" in sql
         assert parameters["outcome"] == "failed" and parameters["step"] == 3600
         assert answer["points"] == [{"at": T0.isoformat(), "value": 4.0}]
 
@@ -335,6 +348,20 @@ class TestTimeseries:
         assert "rf.job_outcomes" in sql and "quantileTDigest(0.95)" in sql
         assert "outcome" not in parameters
         assert answer["points"] == [{"at": T0.isoformat(), "value": None}]
+
+    @pytest.mark.parametrize("interval", ["5m", "1h"])
+    def test_a_count_takes_off_the_endings_of_a_job_that_ended_again(self, interval: str) -> None:
+        """What that comes to is seen on a ClickHouse
+        (``test_a_job_that_ended_again_is_counted_by_its_last_ending``)."""
+        queries, client = asking([], [], [])
+        queries.timeseries("orders", "jobs", interval, WINDOW)
+        queries.timeseries("orders", "records_out", interval, WINDOW)
+        queries.timeseries("orders", "p95_duration", interval, WINDOW)
+        jobs, records, slow = client.asked
+        for sql, parameters in (jobs, records):
+            assert "ended < last" in sql and "HAVING sum(jobs) > 0" in sql
+            assert (parameters["pipeline"], parameters["failed"]) == ("orders", "failed")
+        assert "ended < last" not in slow[0]  # each ending took its time
 
     @pytest.mark.parametrize(
         ("metric", "interval", "said"),

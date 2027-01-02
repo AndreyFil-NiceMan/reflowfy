@@ -1,7 +1,7 @@
 // The last run of every pipeline, from everything that may know of one. No store has them all: the
 // list in hand is the newest 200, Postgres purges a finished run after a day, and the history
 // starts when it was turned on.
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { PipelineRuns } from '../lib/pipelines'
 import { isOpen } from '../lib/states'
 import { startedAt } from '../lib/timeline'
@@ -18,6 +18,8 @@ const nobody = new Set<string>()
 
 export interface LastRuns {
   of: Map<string, PipelineRuns>
+  /** The last run itself, of each whose last one Postgres still holds. */
+  rows: Map<string, Execution>
   /** Every store has answered. Until then a pipeline without a run here may well have one. */
   known: boolean
   /** Why they are not known, once a read has failed. */
@@ -33,40 +35,35 @@ export function useLastRuns(): LastRuns {
   const asked = useStore((s) => s.history_asked)
   const history = useStore((s) => s.level !== 'live')
   const maxDays = useMaxRangeDays()
-  const [read, setRead] = useState<{ rows: Execution[] | null; error: string | null }>({ rows: null, error: null })
-  useEffect(() => {
-    if (!liveMode) return
-    let alive = true
-    const ask = () =>
-      void live.read.lastRuns().then(
-        (rows) => alive && setRead({ rows: rows.map((r) => live.toExecution(r, undefined, nobody, nobody)), error: null }),
-        (err: unknown) => alive && setRead((was) => ({ ...was, error: err instanceof Error ? err.message : 'The API did not answer.' })),
-      )
-    ask()
-    const t = window.setInterval(() => !document.hidden && ask(), AGAIN)
-    return () => {
-      alive = false
-      window.clearInterval(t)
-    }
-  }, [liveMode])
+  // One read at a time, as `useHistory` asks: an older answer never comes after a newer one.
+  const read = useHistory(
+    'last runs in Postgres',
+    async () => (await live.read.lastRuns()).map((r) => live.toExecution(r, undefined, nobody, nobody)),
+    () => null,
+    liveMode,
+    () => AGAIN,
+  )
   const past = useHistory(`last runs ${maxDays}`, () => historyRead.pipelines(null, maxDays), () => null, liveMode && history, (data) => (data ? 60_000 : AGAIN))
-  const of = useMemo(() => lastRuns([...executions, ...(read.rows ?? [])], past.data, schedules), [executions, read.rows, past.data, schedules])
+  const { of, rows } = useMemo(() => lastRuns([...executions, ...(read.data ?? [])], past.data, schedules), [executions, read.data, past.data, schedules])
   return {
     of,
-    known: !liveMode || (read.rows !== null && asked && (!history || past.data !== null)),
+    rows,
+    known: !liveMode || (read.data !== null && asked && (!history || past.data !== null)),
     error: read.error ?? past.error,
     none: history ? `No run in ${maxDays === 1 ? 'a day' : `${maxDays} days`}` : 'Never run',
   }
 }
 
 /** `rows`: the runs Postgres holds, of one that is there twice the newer reading first. */
-function lastRuns(rows: Execution[], history: Map<string, PipelineHistory> | null, schedules: Schedule[]): Map<string, PipelineRuns> {
+function lastRuns(rows: Execution[], history: Map<string, PipelineHistory> | null, schedules: Schedule[]): Pick<LastRuns, 'of' | 'rows'> {
   const of = new Map<string, PipelineRuns>()
+  const newest = new Map<string, Execution>()
   const ended = new Map<string, number>()
   const seen = new Set<string>()
   for (const e of [...rows].sort(newestFirst)) {
     if (seen.has(e.execution_id)) continue
     seen.add(e.execution_id)
+    if (!newest.has(e.pipeline_name)) newest.set(e.pipeline_name, e)
     const known = of.get(e.pipeline_name) ?? { last: { state: e.state, at: startedAt(e), failed_jobs: e.jobs.failed, kept: true }, open: 0 }
     of.set(e.pipeline_name, { ...known, open: known.open + (isOpen(e.state) ? 1 : 0) })
     if (e.completed_at) ended.set(e.pipeline_name, Math.max(ended.get(e.pipeline_name) ?? 0, Date.parse(e.completed_at)))
@@ -85,5 +82,5 @@ function lastRuns(rows: Execution[], history: Map<string, PipelineHistory> | nul
     if (!s.last_run_at || !s.last_execution_id || seen.has(s.last_execution_id) || (last && Date.parse(last.at) >= Date.parse(s.last_run_at))) continue
     of.set(s.pipeline_name, { open: of.get(s.pipeline_name)?.open ?? 0, last: { state: s.last_state, at: s.last_run_at, failed_jobs: 0, kept: false } })
   }
-  return of
+  return { of, rows: new Map([...newest].filter(([name]) => of.get(name)?.last?.kept)) }
 }

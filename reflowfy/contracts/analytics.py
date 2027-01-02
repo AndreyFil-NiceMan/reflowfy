@@ -6,10 +6,12 @@ Times are ISO 8601 in UTC. **Failed jobs** are those whose latest outcome is ``f
 
 - of an error type or of one run: every failed attempt, the ones ``job_retry`` ran again
   too, once the job ended. By error type, the last five of a job each time it ended: no
-  more of its errors are kept.
+  more of its errors are kept. Its ``failed_jobs`` are counted as the ``jobs`` below.
 - beside a number of ``jobs`` (the overview, the pipelines, a time series): the ones of
-  those jobs that ended failed. A job is one each time it ended, so one that failed, was
-  retried with ``/retry-failed`` and then succeeded is two jobs and one failure.
+  those jobs that ended failed. A job is one, by its latest ending and at the time of it,
+  as Postgres counts it: one that failed, was retried with ``/retry-failed`` and then
+  succeeded is one job and no failure, in the range it succeeded in. One open again counts
+  by its ending before until it ends. Durations are of every ending.
 """
 
 from typing import Dict, List, Optional

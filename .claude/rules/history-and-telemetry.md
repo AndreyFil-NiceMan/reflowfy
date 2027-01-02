@@ -114,6 +114,19 @@ D1–D16 of the ClickHouse design it combines). Map: `docs/features/analytics-hi
   column and count; one such value used to fail its batch for ever. A cancelled or failed run's row
   goes again with the jobs that finish after its end, so `executions` holds several copies: read it
   `FINAL`.
+- **One shard** (`analytics/one_shard.py`): an address that reaches several shards or unrelated
+  servers stops the sync (`HistorySplit`, stream `split`), makes `analytics init|status` exit 1, and
+  the console says it (System, `SyncedAgo`). A look opens 16 new connections (`client.reconnect`; the
+  client has a pool of its own, as clickhouse-connect's is shared) and compares where each server's
+  `executions` lives: its own (`…MergeTree`: any second server is a split) or a Keeper path and
+  replica name, macros filled by `getMacro`, `{uuid}` by the table's own (`system.replicas`/`macros` need a grant the writer lacks).
+  `Shared…` engines (ClickHouse Cloud), no table and a failed query are never a split. Looked before
+  the first send, after any failure and before a batch when the last look is 5 minutes old (an idle
+  sync asks nothing); once split, 64 connections must agree before it copies again, or no look
+  has finished for 30 minutes (`analytics_split_unchecked`, a warning then; timed, as every run that
+  ends wakes the sync; a connect that fails starts the time again). Misses by chance: two equal servers 1 look in 32 768, one that gets a tenth of the
+  connections 1 in 5; a balancer that pins a host to one server is never seen. Rows already spread
+  are not merged.
 - **The purge waits for it** (`content_dedup_scheduler`, `AnalyticsHold`): an ended run not yet
   copied is kept for at most `ANALYTICS_MAX_HOLD_HOURS` (72; 0 = no hold) past its window
   (`retention_waiting_for_analytics`); one deleted unsynced is logged `analytics_history_dropped`
@@ -155,7 +168,10 @@ SELECT-only user (Helm `clickhouse.users.reader`; unset, the writer reads). `exe
 job ended (not per attempt: those `job_retry` ran again are in the row's `error_history`, the last 5, and
 `retry_count`). By error type (`_ERRORS_BY_TYPE`, a job's rows together: a parked job retried by hand keeps its history, so an attempt can be on two) and of one run, "failures" counts every attempt;
 beside a number of jobs (overview, pipelines, time series: `pipeline_hourly` has no retries) those that
-ended failed. "Failed jobs" are the jobs whose latest outcome failed. An interval of an
+ended failed. Jobs, failures, their records and "failed jobs" count a job once, by its latest ending and in the
+range of that one, as Postgres does: `pipeline_hourly` counts every ending, and `COUNTED` takes off it those of failed
+jobs (the only ones reopened) that ended again. A new way to reopen another state must be added there. Durations are of
+every ending. A job open again counts by its ending before until it ends. An interval of an
 hour or more reads `pipeline_hourly`. A run's row (list and detail, live or history) carries
 `jobs_completed`/`jobs_failed`/`deduplicated_jobs`/`records_skipped`/`records_deduplicated` under
 the live list's names and counted as it counts (`queries.RUN_COLUMNS`; history keeps jobs by

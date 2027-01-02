@@ -9,13 +9,14 @@ and only when a client is made, so an install without the extra never loads it. 
 tests pass a fake with the same methods.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Protocol, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from reflowfy.analytics.settings import AnalyticsSettings
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
+    from urllib3 import PoolManager
 
 #: Sent with every insert of history rows. A batch resent after a crash carries the
 #: token it was first sent with, and ClickHouse drops the second copy; the rollup's
@@ -39,6 +40,11 @@ class HistoryClient(Protocol):
         dedup_token: str,
     ) -> None: ...
 
+    def reconnect(self) -> None:
+        """The next statement goes over a new connection: behind a load balancer, maybe
+        to another server."""
+        ...
+
     def close(self) -> None: ...
 
 
@@ -54,8 +60,9 @@ class QueryClient(Protocol):
 class ClickHouseClient:
     """:class:`HistoryClient` over ``clickhouse-connect``'s HTTP client."""
 
-    def __init__(self, client: "Client") -> None:
+    def __init__(self, client: "Client", pool: "Optional[PoolManager]" = None) -> None:
         self._client = client
+        self._pool = pool  # the connections, when they are this client's own
 
     def command(self, sql: str) -> None:
         self._client.command(sql)
@@ -82,8 +89,14 @@ class ClickHouseClient:
             settings={**DEDUP_SETTINGS, "insert_deduplication_token": dedup_token},
         )
 
+    def reconnect(self) -> None:
+        if self._pool is not None:
+            self._pool.clear()
+
     def close(self) -> None:
         self._client.close()
+        if self._pool is not None:
+            _drop(self._pool)
 
 
 CONNECT_TIMEOUT_SECONDS = 5
@@ -114,7 +127,37 @@ def connection_kwargs(settings: AnalyticsSettings) -> Dict[str, Any]:
 def connect(settings: AnalyticsSettings) -> HistoryClient:
     import clickhouse_connect
 
-    return ClickHouseClient(clickhouse_connect.get_client(**connection_kwargs(settings)))
+    kwargs = connection_kwargs(settings)
+    pool = _own_pool(kwargs)
+    try:
+        return ClickHouseClient(clickhouse_connect.get_client(**kwargs, pool_mgr=pool), pool)
+    except BaseException:  # it answered, and refused: nobody else would close the connection
+        _drop(pool)
+        raise
+
+
+def _drop(pool: "PoolManager") -> None:
+    """Close a pool's connections, and have clickhouse-connect forget it (it keeps every
+    pool it made)."""
+    from clickhouse_connect.driver import httputil
+
+    pool.clear()
+    httputil.all_managers.pop(pool, None)
+
+
+def _own_pool(kwargs: Dict[str, Any]) -> "PoolManager":
+    """Connections no other client uses (clickhouse-connect shares one pool between its
+    clients), made as it makes them: the CA, and the proxy the environment names."""
+    from clickhouse_connect.driver import httputil
+
+    scheme, ca_cert = kwargs["interface"], kwargs.get("ca_cert")
+    proxy = httputil.check_env_proxy(scheme, kwargs["host"], kwargs["port"])
+    pool: "PoolManager" = (
+        httputil.get_pool_manager(ca_cert=ca_cert, https_proxy=proxy)
+        if scheme == "https"
+        else httputil.get_pool_manager(ca_cert=ca_cert, http_proxy=proxy)
+    )
+    return pool
 
 
 def reader_settings(settings: AnalyticsSettings) -> Dict[str, Any]:

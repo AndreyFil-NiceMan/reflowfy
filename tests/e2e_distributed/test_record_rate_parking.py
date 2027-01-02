@@ -167,6 +167,8 @@ class TestSlicesKeepTheRate:
 
 @pytest.mark.chaos
 class TestChaos:
+    # It counts what one kill sends twice: a kill of another test beside it adds its own.
+    @pytest.mark.exclusive_manager
     def test_a_worker_killed_mid_slice_resends_that_slice_at_most(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
     ):
