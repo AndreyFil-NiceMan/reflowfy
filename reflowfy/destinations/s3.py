@@ -1,6 +1,7 @@
 """S3 destination: a job's records as one object, or one object per record."""
 
 import asyncio
+import copy
 import csv
 import gzip
 import hashlib
@@ -213,7 +214,9 @@ class S3Destination(ConnectedDestination["S3Client"]):
         # threads as asyncio.to_thread uses at most.
         defaults = Config(max_pool_connections=32, connect_timeout=10)
         own: Optional[Config] = settings.get("config")
-        settings["config"] = defaults if own is None else defaults.merge(own)
+        # A copy of the author's: boto3 writes its defaults into the ``retries`` it is given, and
+        # the next destination with the same Config then had another key, and a second client.
+        settings["config"] = defaults if own is None else defaults.merge(copy.deepcopy(own))
         # In a thread: it reads the service's description from disk, tens of milliseconds.
         return await asyncio.to_thread(_open_client, settings)
 
