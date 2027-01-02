@@ -553,9 +553,9 @@ class TestRuns:
         groups = queries.run_groups(WINDOW, RunFilters(id_prefix="e"))
         assert groups == [RunGroup("orders", "failed", None, True, False, 3)]
         assert queries.run_groups(WINDOW, RunFilters(), ["e1"]) == []
-        (all_sql, _), (some_sql, some) = client.asked
-        assert "{ids:" not in all_sql and "{ids:Array(String)}" in some_sql
-        assert some["ids"] == ["e1"]
+        (_, every), (some_sql, some) = client.asked
+        assert "NOT has({without:Array(String)}, execution_id)" in some_sql
+        assert every["without"] == [] and some["without"] == ["e1"]
 
     @pytest.mark.parametrize(
         "order, value",

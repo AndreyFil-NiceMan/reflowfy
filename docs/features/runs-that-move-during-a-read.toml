@@ -1,0 +1,62 @@
+feature = "The history's list of runs, and its counts, have each run once while runs end and are retried"
+no_plan = "a bug fix: with 45 runs the counts answered 46, 45, 44, and a run just retried was missing from the list"
+
+[[cover]]
+what = """`GET /analytics/executions` and its `/counts` read Postgres and then ClickHouse. Which store
+answers for which run is decided once, before, by the run's creation and id, which never change: a run
+that ends and is copied, or is retried, between any two of the reads is in the answer once, in every
+order."""
+crosses = "services"
+source = [
+    "reflowfy/reflow_manager/analytics_routes.py",
+    "reflowfy/reflow_manager/analytics_sync.py",
+    "reflowfy/analytics/queries.py",
+    "reflowfy/contracts/run_list.py",
+]
+unit = [
+    "tests/unit/test_analytics_routes.py::TestRunsThatMoveDuringARequest::test_each_run_is_in_the_answer_once_whenever_it_moves",
+    "tests/unit/test_analytics_routes.py::TestRunsThatMoveDuringARequest::test_the_first_copy_ever_during_a_request_adds_no_run",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_the_runs_are_counted_by_what_a_list_is_filtered_by",
+]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_each_run_is_there_once_while_runs_end_are_copied_and_are_retried",
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_reopened_run_is_counted_once",
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_page_is_full_while_a_run_of_it_is_retried",
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_any_order_lists_each_run_once",
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_filters_and_counts_agree",
+    "tests/e2e/test_analytics_api.py::TestTheList::test_an_open_run_is_live_and_once_copied_it_is_history",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_analytics_api.py::test_a_run_in_progress_is_live_and_ended_it_is_history_once",
+]
+
+[cover.observability]
+none = "the same answers, right while runs move; no copy is read and left out any more, so the debug line analytics_stale_rows_hidden that counted them is gone"
+
+[[cover]]
+what = """A run whose end was committed late, just behind the sync's watermark, is listed and counted
+from Postgres until the sync's next round copies it (it was in neither store's part), and once after."""
+crosses = "nothing"
+source = ["reflowfy/reflow_manager/analytics_routes.py"]
+unit = [
+    "tests/unit/test_analytics_routes.py::TestRunsThatMoveDuringARequest::test_a_run_that_ended_just_behind_the_watermark_is_not_missing",
+    "tests/unit/test_analytics_routes.py::TestRunsThatMoveDuringARequest::test_the_last_run_copied_is_listed_after_its_purge",
+]
+guards = { "tests/unit/test_analytics_routes.py::TestRunsThatMoveDuringARequest::test_the_last_run_copied_is_listed_after_its_purge" = "a purged run at the watermark stays history's" }
+e2e = ["tests/e2e/test_analytics_api.py::TestTheList::test_pages_hold_every_run_once_newest_first"]
+
+[cover.observability]
+none = "the run was always copied a round later; the list and the counts now say so meanwhile"
+
+[[cover]]
+what = """However many runs are open, one ClickHouse statement names 200 of them at most: more are
+split into ranges of creation, and no run is in two of them."""
+crosses = "nothing"
+source = ["reflowfy/reflow_manager/analytics_routes.py"]
+unit = [
+    "tests/unit/test_analytics_routes.py::TestRunsThatMoveDuringARequest::test_many_open_runs_are_named_in_parts_and_counted_once",
+]
+e2e = ["tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_filters_and_counts_agree"]
+
+[cover.observability]
+none = "how a read is asked; each statement is in the log analytics_query and its metric as before"

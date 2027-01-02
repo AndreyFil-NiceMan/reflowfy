@@ -2,9 +2,10 @@
 
 Each route asks one function of :mod:`reflowfy.analytics.queries`; nothing a request holds
 becomes SQL. Runs still going live in Postgres, so ``GET /analytics/executions`` merges
-them in: a run that is open, or that ended after the sync's watermark (not copied yet),
-comes from Postgres (``source: live``), every other from ClickHouse (``source:
-history``), and a run in both is shown once, as Postgres has it.
+them in: a run that is open, or that ended after the sync's watermark (not copied yet), is
+``source: live``, every other ``source: history``. Runs end, are copied and are retried
+while a request is answered, so which store answers for which run is decided once, before
+either is asked (:func:`_stores`): each run is in the answer once.
 
 With analytics off every route answers 404 saying how to turn it on; ClickHouse not
 answering is a 503. Traces and platform metrics need telemetry (``TELEMETRY_ENABLED`` and
@@ -14,26 +15,23 @@ The routes are plain ``def``: FastAPI runs them in its threadpool, so a ClickHou
 never blocks the event loop.
 """
 
-import logging
-from datetime import datetime
-from itertools import islice
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import (
     Any,
     Callable,
     Dict,
-    Iterable,
     Iterator,
     List,
     Mapping,
     Optional,
     Sequence,
-    Set,
     Tuple,
     TypeVar,
 )
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from reflowfy.analytics import telemetry_queries
@@ -81,7 +79,13 @@ from reflowfy.contracts.run_list import (
     count_runs,
 )
 from reflowfy.core.pipeline_starts import max_depth
-from reflowfy.reflow_manager.analytics_sync import EXECUTIONS, not_copied, sync_status, watermarks
+from reflowfy.reflow_manager.analytics_sync import (
+    EXECUTIONS,
+    Key,
+    not_copied,
+    sync_status,
+    watermarks,
+)
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import live_rows
 from reflowfy.reflow_manager.execution_list import (
@@ -105,7 +109,6 @@ from reflowfy.store.models import Execution
 from reflowfy.store.states import JobState
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"], route_class=DBRoute)
-logger = logging.getLogger(__name__)
 
 #: What a finished job attempt is called in history (``facts.outcome_of``).
 OUTCOMES = (*JobState.ENDED, SKIPPED)
@@ -324,6 +327,65 @@ def analytics_skip_reasons(
 # ----- runs -------------------------------------------------------------------------
 
 
+#: Ids one ClickHouse statement names, so that its address stays short.
+IDS_ASKED = 200
+
+
+@dataclass(frozen=True)
+class _Stores:
+    """Which store answers for which runs of a range: no run is in both, and none in neither."""
+
+    #: The executions stream's watermark.
+    mark: Optional[Key]
+    #: The runs Postgres answers for.
+    postgres: ColumnElement[bool]
+    #: The ranges ClickHouse answers for, each without the runs named: Postgres has those.
+    history: List[Tuple[TimeRange, List[str]]]
+
+
+def _stores(db: Session, window: TimeRange, settings: AnalyticsSettings) -> _Stores:
+    """Decided by what never changes of a run, its creation and its id, since the stores are
+    read one after the other while runs end, are copied and are retried.
+
+    Created after the watermark, a run cannot have been copied: Postgres answers. Of those
+    created before it Postgres answers for the ones named here: open, or ended at most the
+    sync's overlap before the watermark (one committed late may not be copied yet). History may
+    have a copy of them, older or made meanwhile. It answers for every other, also one that is
+    retried from here on: its copy stays. Before the first copy, history can only hold runs of a
+    database before this one.
+    """
+    mark = watermarks(db)[EXECUTIONS]
+    if mark is None:
+        first = db.execute(select(func.min(Execution.created_at))).scalar()
+        until = window.end if first is None else to_ms(first)
+        surely_copied = None
+    else:
+        until = to_ms(mark[0]) + MILLISECOND
+        surely_copied = (mark[0] - timedelta(seconds=settings.sync_overlap_seconds), "")
+    # As ClickHouse reads them: a run must be in the range in both stores, or in neither.
+    start, end = to_ms(window.start), min(to_ms(window.end), until)
+    before = select(Execution.created_at, Execution.execution_id).where(
+        not_copied(surely_copied), *created_in(naive_utc(start), naive_utc(end))
+    )
+    named = sorted((to_ms(created), run_id) for created, run_id in db.execute(before))
+    history: List[Tuple[TimeRange, List[str]]] = []
+    for i in range(0, len(named) or 1, IDS_ASKED):
+        # Split by creation: each run is in one part, whatever is copied between two statements.
+        stop = named[i + IDS_ASKED][0] if i + IDS_ASKED < len(named) else end
+        if start < stop:
+            ids = [run_id for created, run_id in named if start <= created < stop]
+            history.append((TimeRange(start, stop), ids))
+            start = stop
+    postgres = and_(
+        or_(
+            Execution.created_at >= naive_utc(until),
+            Execution.execution_id.in_([run_id for _, run_id in named]),
+        ),
+        *created_in(naive_utc(to_ms(window.start)), naive_utc(to_ms(window.end))),
+    )
+    return _Stores(mark, postgres, history)
+
+
 def _idle_periods(stored: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """A row's ``idle_periods`` with their times as history writes them."""
     times = ("ended_at", "reopened_at")
@@ -331,9 +393,13 @@ def _idle_periods(stored: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _with_postgres_facts(db: Session, page: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The page, its copied runs with what only Postgres has of them: ClickHouse has no column
-    for these, and takes a run seconds after it ended."""
-    copied = [row["execution_id"] for row in page if row["source"] == "history"]
+    """The page, its runs read from ClickHouse with what only Postgres has of them: ClickHouse
+    has no column for these, and takes a run seconds after it ended."""
+    copied = {
+        row["execution_id"]: datetime.fromisoformat(row["completed_at"])
+        for row in page
+        if "idle_periods" not in row
+    }
     kept = select(
         Execution.execution_id,
         Execution.idle_periods,
@@ -342,7 +408,12 @@ def _with_postgres_facts(db: Session, page: List[Dict[str, Any]]) -> List[Dict[s
     ).where(Execution.execution_id.in_(copied))
     known = {
         run_id: {
-            "idle_periods": _idle_periods(periods or []),
+            # Retried since history was read, the run has one more, from the end listed here on.
+            "idle_periods": [
+                period
+                for period in _idle_periods(periods or [])
+                if datetime.fromisoformat(period["ended_at"]) < copied[run_id]
+            ],
             "records_failed": failed,
             "reason": reason,
         }
@@ -375,9 +446,9 @@ def _idle_of_retried(db: Session, window: TimeRange) -> Dict[str, int]:
     return found
 
 
-def _as_history(row: Dict[str, Any]) -> Dict[str, Any]:
+def _as_history(row: Dict[str, Any], live: bool) -> Dict[str, Any]:
     """A Postgres run (its redacted ``summary_dict``) in the shape of a history one, its
-    times at ClickHouse's precision so the two order alike."""
+    times at ClickHouse's precision so the two order alike. ``live``: not copied yet."""
 
     def ms(value: Any) -> Optional[str]:
         return None if value is None else iso(to_ms(datetime.fromisoformat(str(value))))
@@ -387,31 +458,27 @@ def _as_history(row: Dict[str, Any]) -> Dict[str, Any]:
         **{name: row[name] for name in HistoryExecution.model_fields if name != "source"},
         **{name: ms(row[name]) for name in times},
         "idle_periods": _idle_periods(row["idle_periods"]),
-        "source": "live",
+        "source": "live" if live else "history",
     }
 
 
 def _live_executions(
     db: Session,
-    window: TimeRange,
+    stores: _Stores,
     filters: RunFilters,
     order: RunOrder,
     position: Optional[RunPosition],
     limit: int,
     now: datetime,
 ) -> List[Dict[str, Any]]:
-    """The first ``limit`` runs of the range that history does not have yet, in the list's
+    """The first ``limit`` runs of the range that Postgres answers for, in the list's
     order. ClickHouse keeps milliseconds and Postgres microseconds, and the two stores are
     paged by one cursor, so in a list by creation the millisecond is the key here too: a run
     created in the cursor's millisecond is after it by its id alone, and when the rows read end
     inside a millisecond the rest of that millisecond is read as well (ordered by the
     microsecond, the cut could keep a run that the list's order puts after one it left out,
     which then was on no page)."""
-    query = select(Execution).where(
-        not_copied(db),
-        *created_in(naive_utc(window.start), naive_utc(window.end)),
-        *passing(filters),
-    )
+    query = select(Execution, not_copied(stores.mark)).where(stores.postgres, *passing(filters))
     value = sort_value(order, naive_utc(now))
     by_creation = order.sort == "created_at"
     if position is not None and by_creation:
@@ -428,40 +495,26 @@ def _live_executions(
     elif position is not None:
         query = query.where(after(value, position, order))
     first = query.order_by(*in_order(value, order)).limit(limit)
-    found = {e.execution_id: e for e in db.execute(first).scalars()}
+    found = {e.execution_id: (e, live) for e, live in db.execute(first)}
     if by_creation and len(found) == limit:
         end = min if order.descending else max
-        last = naive_utc(to_ms(end(e.created_at for e in found.values())))
+        last = naive_utc(to_ms(end(e.created_at for e, _ in found.values())))
         same_millisecond = query.where(
             Execution.created_at >= last, Execution.created_at < last + MILLISECOND
         )
-        found.update({e.execution_id: e for e in db.execute(same_millisecond).scalars()})
-    rows = live_rows(db, [redact_row(e.summary_dict()) for e in found.values()])
+        found.update({e.execution_id: (e, live) for e, live in db.execute(same_millisecond)})
+    rows = live_rows(db, [redact_row(e.summary_dict()) for e, _ in found.values()])
     db.commit()
-    return _in_order(map(_as_history, rows), order, now, {})[:limit]
-
-
-def _changed_since_copied(db: Session, execution_ids: Sequence[str]) -> Set[str]:
-    """Of these runs history returned, the ones Postgres holds newer than their copy
-    (reopened by ``/retry-failed``, or ended again since): history's row of such a run is
-    not the run any more, so it is not listed from there."""
-    if not execution_ids:
-        return set()
-    changed = db.execute(
-        select(Execution.execution_id).where(
-            Execution.execution_id.in_(execution_ids), not_copied(db)
-        )
-    ).scalars()
-    found = set(changed)
-    db.commit()
-    return found
+    listed = [_as_history(row, bool(found[row["execution_id"]][1])) for row in rows]
+    listed.sort(key=lambda row: _position(row, order, now, {}), reverse=order.descending)
+    return listed[:limit]
 
 
 def _position(
     row: Mapping[str, Any], order: RunOrder, now: datetime, idle: Mapping[str, int]
 ) -> RunPosition:
     """Where a run is in the list, as both stores order it: ``idle`` is what ClickHouse was
-    told, and a live row has its own."""
+    told, and a row from Postgres has its own."""
     value: Any
     if order.sort == "pipeline":
         value = row["pipeline_name"]
@@ -479,17 +532,11 @@ def _position(
             if ended:
                 end = min(end, datetime.fromisoformat(ended))
             value = (end - value) // MILLISECOND
-            if row["source"] == "live":
+            if "idle_periods" in row:
                 value -= idle_millis(row["idle_periods"])
             else:
                 value -= idle.get(row["execution_id"], 0)
     return RunPosition(value, row["execution_id"])
-
-
-def _in_order(
-    rows: Iterable[Dict[str, Any]], order: RunOrder, now: datetime, idle: Mapping[str, int]
-) -> List[Dict[str, Any]]:
-    return sorted(rows, key=lambda row: _position(row, order, now, idle), reverse=order.descending)
 
 
 @router.get("/executions", response_model=HistoryExecutionPage, response_model_exclude_unset=True)
@@ -518,67 +565,24 @@ def analytics_executions(
         else _ask(lambda: decode_run_cursor(cursor, by))
     )
 
-    hidden: Set[str] = set()
     idle = _idle_of_retried(db, window) if by.sort == "duration" else {}
+    stores = _stores(db, window, settings)
 
     def placed(row: Dict[str, Any]) -> RunPosition:
         return _position(row, by, now, idle)
 
-    def merged(since: Optional[RunPosition], rows: int) -> Iterator[Dict[str, Any]]:
-        while True:
-            live = _live_executions(db, window, filters, by, since, rows, now)
-            history = _ask(lambda: queries.executions(window, filters, by, since, rows, now, idle))
-            # A run both stores returned is shown as Postgres has it. A run only history returned
-            # that Postgres holds newer is not shown: it is elsewhere in this order, or no longer
-            # passes the filters. Its copy still says how far history was read.
-            newer = {row["execution_id"] for row in live}
-            newer |= _changed_since_copied(db, [row["execution_id"] for row in history])
-            ends = [placed(r[-1]) for r in (live, history) if len(r) == rows]
-            # Past the nearer end, one store may have runs that were not read yet.
-            since = (max(ends) if by.descending else min(ends)) if ends else None
-            for row in _in_order([*live, *history], by, now, idle):
-                here = placed(row)
-                if since and (here < since if by.descending else here > since):
-                    break
-                if row["source"] == "history" and row["execution_id"] in newer:
-                    hidden.add(row["execution_id"])
-                else:
-                    yield row
-            if since is None:
-                return
-            # Read again only when copies filled the page: longer, to end sooner.
-            rows = MAX_PAGE + 1
-
-    found = list(islice(merged(position, limit + 1), limit + 1))
-    if hidden:
-        logger.debug(
-            "History list: %d run(s) changed since their copy left out",
-            len(hidden),
-            extra={"event": "analytics_stale_rows_hidden", "runs": len(hidden)},
+    rows = _live_executions(db, stores, filters, by, position, limit + 1, now)
+    for part, ids in stores.history:
+        rows += _ask(
+            lambda: queries.executions(part, filters, by, position, limit + 1, now, idle, ids)
         )
+    found = sorted(rows, key=placed, reverse=by.descending)[: limit + 1]
     page, rest = found[:limit], found[limit:]
     return {
         "window": window.window(),
         "executions": _with_postgres_facts(db, page),
         "next_cursor": encode_run_cursor(placed(page[-1]), by, now) if rest else None,
     }
-
-
-#: Ids one statement names, so that its address stays short.
-IDS_ASKED = 200
-
-
-def _maybe_copied(db: Session, window: TimeRange) -> List[str]:
-    """The runs Postgres answers for that history may hold an older copy of (reopened by
-    ``/retry-failed``): a run is copied when it ends, so it began before the watermark."""
-    mark = watermarks(db)[EXECUTIONS]
-    if mark is None:
-        return []
-    created = created_in(naive_utc(window.start), naive_utc(window.end))
-    ids = select(Execution.execution_id).where(
-        not_copied(db), Execution.created_at <= mark[0], *created
-    )
-    return list(db.execute(ids).scalars())
 
 
 @router.get("/executions/counts", response_model=RunCounts)
@@ -593,15 +597,11 @@ def analytics_execution_counts(
     """How many runs ``GET /analytics/executions`` lists with these filters, and how many
     each choice of a filter would show with the others as they are."""
     window = _window(settings, start, end)
-    created = created_in(naive_utc(window.start), naive_utc(window.end))
-    groups = run_groups(db, filters, [not_copied(db), *created])
-    twice = _maybe_copied(db, window)
+    stores = _stores(db, window, settings)
+    groups = run_groups(db, filters, [stores.postgres])
     db.commit()
-    groups += _ask(lambda: queries.run_groups(window, filters))
-    for i in range(0, len(twice), IDS_ASKED):
-        ids = twice[i : i + IDS_ASKED]
-        old = _ask(lambda: queries.run_groups(window, filters, ids))
-        groups += [group._replace(runs=-group.runs) for group in old]
+    for part, ids in stores.history:
+        groups += _ask(lambda: queries.run_groups(part, filters, ids))
     return count_runs(groups, filters)
 
 

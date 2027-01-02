@@ -18,8 +18,10 @@ import base64
 import json
 import os
 import subprocess
+import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -851,6 +853,52 @@ class TestTheListsOfRuns:
             rows = _pages(api, "/analytics/executions", sort="duration", order="asc", **asked)
             assert [r["execution_id"] for r in rows] == [execution_id]
         assert _ended(api, execution_id)["state"] == "failed"
+
+    def test_each_run_is_there_once_while_runs_end_are_copied_and_are_retried(
+        self, api: httpx.Client
+    ) -> None:
+        """The list and the counts read Postgres and then ClickHouse, and a run that moved in
+        between was counted twice or missing: asked all the while, every answer has them all."""
+        since = _now().isoformat()  # not before: the last test's runs are that near
+        made = sorted(_run(api, [{"id": 1}, {"id": 2, "fail": True}]) for _ in range(12))
+        asked = {"pipeline": PIPELINE, "from": since}
+        wrong: List[Any] = []
+        answers = 0
+        done = threading.Event()
+
+        def watch(read: Callable[[httpx.Client], Any], right: Any) -> None:
+            nonlocal answers
+            with httpx.Client(base_url=API_URL, timeout=60.0) as client:
+                while not done.is_set():
+                    answer = read(client)
+                    answers += 1
+                    if answer != right:
+                        wrong.append(answer)
+
+        def total(client: httpx.Client) -> Any:
+            return _get(client, "/analytics/executions/counts", **asked)["total"]
+
+        def listed(client: httpx.Client) -> Any:
+            rows = _get(client, "/analytics/executions", limit=200, **asked)["executions"]
+            return sorted(r["execution_id"] for r in rows)
+
+        with ThreadPoolExecutor(4) as pool:
+            watching = [pool.submit(watch, total, len(made)) for _ in range(2)]
+            watching += [pool.submit(watch, listed, made) for _ in range(2)]
+            try:
+                for _ in range(2):
+                    for execution_id in made:
+                        assert _ended(api, execution_id)["state"] == "failed"
+                        _copied(execution_id)
+                        retried = api.post(f"/executions/{execution_id}/retry-failed")
+                        assert retried.status_code == 200, retried.text
+                for execution_id in made:
+                    assert _ended(api, execution_id)["state"] == "failed"
+            finally:
+                done.set()
+            for one in watching:
+                one.result()
+        assert answers > 20 and wrong == []
 
     def test_a_page_is_full_while_a_run_of_it_is_retried(self, api: httpx.Client) -> None:
         """The copy of the retried run still says failed, and that it was the shorter one: each

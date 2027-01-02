@@ -99,9 +99,4 @@ def count_runs(groups: Iterable[RunGroup], filters: RunFilters) -> Dict[str, Any
                 for value in has[name]:
                     if value is not None:
                         found[value] = found.get(value, 0) + group.runs
-    # A choice whose runs history held and Postgres took back adds up to nothing.
-    shown = {
-        name: {value: runs for value, runs in found.items() if runs > 0 or name == "jobs"}
-        for name, found in counts.items()
-    }
-    return {"total": total, **shown}
+    return {"total": total, **counts}

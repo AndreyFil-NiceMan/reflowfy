@@ -73,7 +73,6 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `execution/transformation_runner.py`: `step_blocks_event_loop`, `transform_declined`, `transform_per_record_start`
 - `factories/source_factory.py`: `literal_secret_serialized`, `source_config_incomplete`
 - `observability/tracing.py`: `tracing_enabled`, `tracing_error`, `tracing_flushed`, `tracing_setting_invalid`
-- `reflow_manager/analytics_routes.py`: `analytics_stale_rows_hidden`
 - `reflow_manager/analytics_sync.py`: `analytics_batch_resent`, `analytics_disabled`, `analytics_error_not_recorded`, `analytics_lease_freed`, `analytics_sync_error`, `analytics_sync_failed`, `analytics_sync_lease`, `analytics_sync_start`, `analytics_synced`, `analytics_unreachable`, `analytics_values_changed`
 - `reflow_manager/app.py`: `analytics_history_skipped`, `analytics_retry_waiting_for_sync`, `db_init`, `db_ready`, `driver_leases_released`, `execution_errors_capped`, `hooks_abandoned`, `recovery_check`, `recovery_found`, `recovery_none`, `recovery_resume_scheduled`, `recovery_scheduled`, `resume_failed`, `run_accepted`, `run_failed`, `run_refused_no_kafka`, `run_undeclared_params`, `scheduler_init_failed`, `scheduler_ready`, `service_config`, `service_listen`, `service_start`, `service_stop`, `service_stopped`, `stats_error`
 - `reflow_manager/archaeologist.py`: `archaeologist_records_changed`, `archaeologist_run_started`, `archaeologist_search_failed`, `archaeologist_searched`, `archaeologist_source_left_out`
