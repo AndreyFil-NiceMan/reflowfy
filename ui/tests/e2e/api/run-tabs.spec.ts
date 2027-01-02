@@ -381,9 +381,81 @@ test.describe('Jobs', () => {
     api.streams!.find((s) => s.open && s.execution === RUN)!.send('execution', stats(e))
     await expect(rows(page).nth(1)).toContainText('Completed')
   })
+
+  const told = async (api: FakeApi, e: Run, over: Partial<Run>) => {
+    await expect.poll(() => api.streams!.some((s) => s.open && s.execution === RUN)).toBe(true)
+    Object.assign(e, over)
+    api.db.stats.set(RUN, stats(e))
+    api.streams!.find((s) => s.open && s.execution === RUN)!.send('execution', stats(e))
+  }
+  const failedJob = (job_id: string, duration_seconds: number) => jobRow({ job_id, state: 'failed', error_message: 'KeyError: x', stats: { error_type: 'KeyError', duration_seconds } })
+
+  test('are read again when as many failed anew in a retry', async ({ page, api, server }) => {
+    const e = run(api, { state: 'failed', total_jobs: 2, jobs_dispatched: 2, jobs_completed: 0, jobs_failed: 2, completed_at: ago(5) })
+    api.db.jobs.set(RUN, [failedJob('j-1', 0.151), failedJob('j-2', 0.061)])
+    await open(page, `/executions?run=${RUN}&view=jobs&jstate=failed&jsort=duration&jorder=desc`, server)
+    await expect(rows(page).first()).toContainText('151 ms')
+    api.db.jobs.set(RUN, [failedJob('j-1', 0.066), failedJob('j-2', 0.142)])
+    await told(api, e, { completed_at: ago(0), idle_periods: [{ ended_at: ago(5), reopened_at: ago(1) }] })
+    await expect(rows(page).first()).toContainText('142 ms', { timeout: 10_000 })
+    await expect(rows(page).nth(1)).toContainText('66 ms')
+  })
+
+  test('are not said to be more than are listed while the run goes on', async ({ page, api, server }) => {
+    const e = run(api, { total_jobs: 40, jobs_dispatched: 40, jobs_completed: 4, jobs_failed: 2 })
+    api.db.jobs.set(RUN, [failedJob('j-1', 2), failedJob('j-2', 1)])
+    await open(page, `/executions?run=${RUN}&view=jobs&jstate=failed&jsort=duration&jorder=desc`, server)
+    await expect(shown(page)).toContainText('1–2 of 2')
+    const release = server.hold('GET', JOBS)
+    await told(api, e, { jobs_failed: 17 })
+    await expect(panel(page).getByRole('tab', { name: 'Errors 17' })).toBeVisible()
+    await expect(rows(page)).toHaveCount(2)
+    await expect(shown(page)).toContainText('1–2 of 2')
+    release()
+  })
+
+  test('of an error are counted with each page that is read', async ({ page, api, server }) => {
+    run(api, { total_jobs: 90, jobs_dispatched: 90, jobs_completed: 4, jobs_failed: 25 })
+    const failing = (n: number) => api.db.jobs.set(RUN, Array.from({ length: n }, (_, i) => failedJob(`j-${i}`, i + 1)))
+    failing(25)
+    await open(page, `/executions?run=${RUN}&view=jobs&jerr=KeyError`, server)
+    await expect(shown(page)).toContainText('1–20 of 25')
+    failing(30)
+    await shown(page).getByRole('button', { name: 'Sort by time taken, slowest first' }).click()
+    await expect(rows(page).first()).toContainText('j-29')
+    // With the page, not when a list that looks at every job is next due.
+    await expect(shown(page)).toContainText('1–20 of 30', { timeout: 1_500 })
+    await expect((await filterBy(page, 'state')).locator('label', { hasText: 'Failed' })).toHaveText('Failed30')
+    await page.keyboard.press('Escape')
+    // The count stays while the next page is read.
+    const release = server.hold('GET', JOBS)
+    await shown(page).getByRole('button', { name: 'Next page' }).click()
+    await expect(shown(page)).toContainText('21–30 of 30')
+    release()
+    await expect(rows(page)).toHaveCount(10)
+  })
 })
 
 test.describe('Errors', () => {
+  test('of the try before are not shown, nor offered for a retry, once jobs are retried', async ({ page, api, server }) => {
+    const e = run(api, { state: 'failed', total_jobs: 9, jobs_dispatched: 9, jobs_completed: 0, jobs_failed: 9, completed_at: ago(1) })
+    api.db.errors.set(RUN, [errorGroup({ count: 9 })])
+    await open(page, `/executions?run=${RUN}&view=errors`, server)
+    await expect(shown(page).getByRole('button', { name: 'Retry these 9' })).toBeVisible()
+    await expect.poll(() => api.streams!.some((s) => s.open && s.execution === RUN)).toBe(true)
+    const release = server.hold('GET', /\/errors$/)
+    api.db.errors.set(RUN, [errorGroup({ count: 5 })])
+    for (const jobs_failed of [0, 5]) {
+      Object.assign(e, { state: 'running', jobs_failed, completed_at: null, idle_periods: [{ ended_at: ago(1), reopened_at: ago(0) }] })
+      api.db.stats.set(RUN, stats(e))
+      api.streams!.find((s) => s.open && s.execution === RUN)!.send('execution', stats(e))
+      await expect(panel(page).getByRole('tab', { name: jobs_failed ? 'Errors 5' : 'Errors', exact: true })).toBeVisible()
+    }
+    await expect(shown(page).getByRole('button', { name: /Retry these/ })).toHaveCount(0)
+    release()
+    await expect(shown(page).getByRole('button', { name: 'Retry these 5' })).toBeVisible()
+  })
+
   test('are grouped by type, with a way to a sample and to the failed jobs', async ({ page, api, server }) => {
     api.db.errors.set(FAILED, [
       errorGroup({ count: 1, error_type: 'PermanentDestinationError', sample_error_message: 'reflowfy.destinations.base.PermanentDestinationError: HTTP 404 Not Found' }),

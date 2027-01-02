@@ -703,7 +703,7 @@ describe('the live store', () => {
     const { store, state } = await liveStore(api)
     const e = state().executions[0]
 
-    const hook = renderHook(({ filter }) => store.useJobs(e, filter, 0, 25), { initialProps: { filter: EVERY_JOB } })
+    const hook = renderHook(({ filter }) => store.useJobs(e, filter, 0, 2), { initialProps: { filter: EVERY_JOB } })
     expect(hook.result.current.loading).toBe(true)
     await waitFor(() => expect(hook.result.current.jobs.map((j) => j.job_id)).toEqual(['j1', 'j2']))
     expect(hook.result.current).toMatchObject({ total: 10, loading: false })

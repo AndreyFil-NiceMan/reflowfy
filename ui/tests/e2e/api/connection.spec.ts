@@ -216,6 +216,59 @@ test.describe('polling, with an API from before live updates', () => {
     await expect.poll(() => asked).toBe(2)
   })
 
+  /** The next answer of `route` as it is now, kept until the function it returns is called. */
+  async function keepNext(page: Page, route: string) {
+    let answer = async () => {}
+    await new Promise<void>((kept) => {
+      void page.route(
+        route,
+        async (r) => {
+          const response = await r.fetch()
+          answer = () => r.fulfill({ response })
+          kept()
+        },
+        { times: 1 },
+      )
+    })
+    return answer
+  }
+
+  for (const [name, route] of [['the run', '**/e-run-0001/stats'], ['the list', '**/executions?limit=200']]) {
+    test(`no count of a run goes back with a late answer of ${name}`, async ({ page, api, server }) => {
+      api.streams = null
+      const e = api.db.executions[0]
+      Object.assign(e, { total_jobs: 90, jobs_failed: 30 })
+      await open(page, '/executions?run=e-run-0001', server)
+      const errors = (n: number) => page.getByRole('dialog').getByRole('tab', { name: `Errors ${n}`, exact: true })
+      await expect(errors(30)).toBeVisible()
+      const answer = await keepNext(page, route)
+      e.jobs_failed = 50
+      await expect(errors(50)).toBeVisible()
+      // Nothing after it puts it right again.
+      api.fail('GET', /^\/executions(\/e-run-0001\/stats)?$/, 502)
+      await page.waitForTimeout(300)
+      await answer()
+      await page.waitForTimeout(300)
+      expect(await errors(50).isVisible()).toBe(true)
+    })
+  }
+
+  test('a late answer of the run still tells what the list does not', async ({ page, api, server }) => {
+    api.streams = null
+    const e = api.db.executions[0]
+    const kept = keepNext(page, '**/e-run-0001/stats')
+    await open(page, '/executions?run=e-run-0001', server)
+    const answer = await kept
+    api.fail('GET', /\/stats$/, 502)
+    e.jobs_completed = 7
+    const states = page.getByRole('dialog').getByRole('list', { name: 'Jobs by state' })
+    await expect(states).toContainText('Completed 7')
+    await expect(states).not.toContainText('Running')
+    await answer()
+    await expect(states).toContainText('Running 2')
+    await expect(states).toContainText('Completed 7')
+  })
+
   test('an answer that comes after a newer one is dropped', async ({ page, api, server }) => {
     api.streams = null
     await open(page, '/executions?run=e-run-0001', server)
