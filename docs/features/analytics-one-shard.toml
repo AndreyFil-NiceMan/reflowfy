@@ -29,15 +29,15 @@ what = """The sync copies nothing to an address seen to be split (Postgres keeps
 ANALYTICS_MAX_HOLD_HOURS); its log, GET /analytics/status and
 reflowfy_analytics_sync_errors_total{stream="split"} say why. It looks
 before the first send, after any failure and, with rows to send, every five minutes, and goes on
-once a longer look finds one shard. A look that could not finish stops nothing, and ten in a row end a
-refusal, with a warning. /retry-failed's 409 says that waiting does not help while the address is split."""
+once a longer look finds one shard. A look that could not finish stops nothing, and half an hour
+without one that did ends a refusal, with a warning. /retry-failed's 409 says that waiting does not help while the address is split."""
 crosses = "nothing"
 source = ["reflowfy/reflow_manager/analytics_sync.py", "reflowfy/reflow_manager/app.py"]
 unit = [
     "tests/unit/test_analytics_sync.py::TestASplitAddress::test_nothing_is_copied_and_the_log_and_the_status_say_why",
     "tests/unit/test_analytics_sync.py::TestASplitAddress::test_a_split_that_comes_later_is_found_while_it_copies",
     "tests/unit/test_analytics_sync.py::TestASplitAddress::test_a_known_split_is_over_only_when_a_longer_look_finds_none",
-    "tests/unit/test_analytics_sync.py::TestASplitAddress::test_looks_that_never_finish_do_not_stop_the_copy_for_ever",
+    "tests/unit/test_analytics_sync.py::TestASplitAddress::test_only_half_an_hour_of_looks_that_cannot_finish_ends_a_refusal",
     "tests/unit/test_manager_app_routes.py::test_retry_failed_says_when_waiting_cannot_help",
     "tests/unit/test_analytics_sync.py::TestASplitAddress::test_a_look_that_could_not_finish_stops_nothing",
 ]

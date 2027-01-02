@@ -336,9 +336,10 @@ SCHEMA = "schema"  # the label of a sync stopped by a schema not ready
 SPLIT = "split"  # ... and of one stopped because its address is split
 #: How often a sync that copies looks again whether its address is split.
 SPLIT_LOOK_SECONDS = 300.0
-#: Looks in a row that could not finish, after which an address once seen split is copied to
-#: again (several minutes, with the back-off).
-UNFINISHED_LOOKS = 10
+#: How long looks must have been unable to finish before an address once seen split is copied
+#: to again: long against a restart of ClickHouse, short against ``ANALYTICS_MAX_HOLD_HOURS``.
+#: Timed, not counted: each run that ends wakes the sync for another look.
+UNFINISHED_LOOK_SECONDS = 1800.0
 
 
 class AnalyticsSync(PeriodicTask):
@@ -372,7 +373,8 @@ class AnalyticsSync(PeriodicTask):
         self._holding: Optional[bool] = None  # unknown until the first tick says
         self._schema_ready = False
         self._split = ""  # what the last look that found the address split said
-        self._unfinished = 0  # looks in a row that ended in an error
+        # Since when every look ended in an error; None: the last one finished
+        self._unfinished_since: Optional[float] = None
         self._looked_at = float("-inf")
         self._host_leases_freed = False
         # The last late row this tick sent of the stream in hand: the next batch starts there
@@ -501,27 +503,32 @@ class AnalyticsSync(PeriodicTask):
 
     def _check_address(self) -> None:
         """Refuse an address seen to be split. Only what was seen counts: a look that could
-        not finish stops nothing, and ends a refusal only after ``UNFINISHED_LOOKS`` of them
-        in a row: a look that can never finish must not hold the history back until the
-        purge drops it. One that finishes ends it with more connections than the first had,
+        not finish stops nothing, and ends a refusal only once none has finished for
+        ``UNFINISHED_LOOK_SECONDS``: a look that can never finish must not hold the history
+        back until the purge drops it. ClickHouse being down is not such a time. One that finishes ends it with more connections than the first had,
         as a miss would spread more rows."""
         connections = one_shard.CONNECTIONS_TO_CLEAR if self._split else one_shard.CONNECTIONS
-        found = one_shard.look(self._connected(), self.settings, connections)
-        self._unfinished = self._unfinished + 1 if found.error else 0
+        unfinished_since, self._unfinished_since = self._unfinished_since, None
+        found = one_shard.look(self._connected(), self.settings, connections)  # may not connect
+        now = time.monotonic()
+        if found.error:
+            self._unfinished_since = now if unfinished_since is None else unfinished_since
+        unfinished_for = now - (self._unfinished_since or now)
         if found.split_over:
             self._split = found.problem()
             raise HistorySplit(self._split)
-        if self._split and found.error and self._unfinished < UNFINISHED_LOOKS:
+        if self._split and found.error and unfinished_for < UNFINISHED_LOOK_SECONDS:
             raise HistorySplit(f"{self._split}; a look since could not finish ({found.error})")
         was_split, self._split = bool(self._split), ""
-        self._looked_at = time.monotonic()
+        self._looked_at = now
         if found.error:
             logger.log(
                 logging.WARNING if was_split else logging.INFO,
                 "Could not check that CLICKHOUSE_URL reaches one shard (%s)%s",
                 found.error,
                 (
-                    f": seen split, not seen so by {self._unfinished} looks since, so copying again"
+                    f": seen split, but no look finished for {unfinished_for / 60:.0f} minutes, "
+                    "so copying again"
                     if was_split
                     else ""
                 ),

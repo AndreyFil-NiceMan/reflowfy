@@ -909,9 +909,11 @@ class TestASplitAddress:
         assert clickhouse.ids("executions", "execution_id") == ["e1"]
         assert asked == [CONNECTIONS, CONNECTIONS_TO_CLEAR, CONNECTIONS_TO_CLEAR]
 
-    def test_looks_that_never_finish_do_not_stop_the_copy_for_ever(
+    def test_only_half_an_hour_of_looks_that_cannot_finish_ends_a_refusal(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any, caplog: Any
     ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(analytics_sync.time, "monotonic", lambda: now[0])
         answers = [Look(2, ["a", "b"])]
         monkeypatch.setattr(
             analytics_sync.one_shard,
@@ -922,12 +924,23 @@ class TestASplitAddress:
         add_execution(db)
         sync = make_sync(factory, clickhouse)
         sync.tick()
-        sync._last_failure_log = float("-inf")
-        for _ in range(analytics_sync.UNFINISHED_LOOKS - 1):
+        now[0] += 7200  # the split was seen long ago: what counts is how long looks have failed
+        for _ in range(50):  # each run that ends wakes the sync, past its back-off
             sync.tick()
         assert clickhouse.ids("executions", "execution_id") == []
         said = caplog.records[-1].getMessage()
         assert "(a, b)" in said and "look since could not finish (DatabaseError)" in said
+
+        now[0] += analytics_sync.UNFINISHED_LOOK_SECONDS - 1
+        sync.client_factory = lambda _: (_ for _ in ()).throw(OSError("down"))
+        sync.tick()  # an outage is no look: the half hour starts again after it
+        sync.client_factory = lambda _: clickhouse
+        now[0] += 1
+        sync.tick()
+        now[0] += analytics_sync.UNFINISHED_LOOK_SECONDS - 1
+        sync.tick()
+        assert clickhouse.ids("executions", "execution_id") == []
+        now[0] += 1
         sync.tick()
         assert clickhouse.ids("executions", "execution_id") == ["e1"]
         last = caplog.records[-1]
