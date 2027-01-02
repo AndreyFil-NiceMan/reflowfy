@@ -188,7 +188,7 @@ class RecordDestination(BaseDestination):
         self._named_in_keys: List[List[Any]] = []
         # A fan-out returns the same destinations for every record: each is looked into once.
         # The destination is kept with its key, or its address could be another one's.
-        self._key_of: Dict[int, Tuple[BaseDestination, str]] = {}
+        self._key_of: Dict[Tuple[int, bool], Tuple[BaseDestination, str]] = {}
         # A group is required as soon as one record chose it without optional=.
         self._group_required: List[bool] = []
         self._groups_of_record: Dict[int, List[int]] = {}
@@ -271,7 +271,8 @@ class RecordDestination(BaseDestination):
                 count_skip_reason(skip_reasons, result.reason)
                 continue
             groups: List[int] = []
-            for destination, optional in result:
+            # What the record requires first: an optional request equal to it is the same one.
+            for destination, optional in sorted(result, key=lambda target: target[1]):
                 index = self._group_index(record, destination, optional)
                 if index not in groups:
                     groups.append(index)
@@ -397,21 +398,27 @@ class RecordDestination(BaseDestination):
 
     def _group_index(self, record: Any, destination: BaseDestination, optional: bool) -> int:
         """The group ``record`` joins for ``destination``: an equal one's, or a new one."""
-        if id(destination) not in self._key_of:
-            named: List[Any] = []
-            self._key_of[id(destination)] = destination, _group_key(destination, named)
-            self._named_in_keys.append(named)
-        key = self._key_of[id(destination)][1]
         own = {name: destination.config[name] for name in destination.of_each_record}
         nth = 0
-        while (index := self._group_by_key.get((key, nth))) is not None:
-            held = self._groups[index].own_config
-            if held is None or _same(held.setdefault(id(record), own), own):
-                if not optional:
-                    self._group_required[index] = True
+        while (
+            own
+            and (index := self._group_by_key.get((self._key(destination, True), nth))) is not None
+        ):
+            held = cast(Dict[int, Dict[str, Any]], self._groups[index].own_config)
+            # One that may fail alone only joins what this record requires already: with the
+            # others' requests, its failure would be the job's, or stop theirs.
+            if _same(held.get(id(record), own if not optional else None), own):
+                held[id(record)] = own
                 return index
             nth += 1  # this record goes there already, with something else of its own
-        if own:
+        shared = bool(own) and not optional
+        key = self._key(destination, shared), nth if shared else 0
+        index = self._group_by_key.get(key)
+        if index is not None:
+            if not optional:
+                self._group_required[index] = True
+            return index
+        if shared:
             # Not the author's object: another job may be sending with it right now.
             destination = copy.copy(destination)
             destination.own_config = {id(record): own}
@@ -419,8 +426,18 @@ class RecordDestination(BaseDestination):
         destination.request_budget = self._budget
         self._groups.append(destination)
         self._group_required.append(not optional)
-        self._group_by_key[key, nth] = len(self._groups) - 1
+        self._group_by_key[key] = len(self._groups) - 1
         return len(self._groups) - 1
+
+    def _key(self, destination: BaseDestination, shared: bool) -> str:
+        """Its group's key; ``shared``: without what is one record's own."""
+        known = self._key_of.get((id(destination), shared))
+        if known is None:
+            named: List[Any] = []
+            known = destination, _group_key(destination, named, shared)
+            self._key_of[id(destination), shared] = known
+            self._named_in_keys.append(named)
+        return known[1]
 
     def _buckets(self, records: List[Any]) -> List[Tuple[int, List[Any]]]:
         by_group: Dict[int, List[int]] = {}
@@ -635,16 +652,19 @@ def is_routable(destination: Any) -> bool:
     )
 
 
-def _group_key(destination: BaseDestination, named: Optional[List[Any]] = None) -> str:
+def _group_key(
+    destination: BaseDestination, named: Optional[List[Any]] = None, shared: bool = False
+) -> str:
     """Destinations with equal keys are the same place, reached the same way.
 
     Everything the instance holds counts, not only ``config``: a ``headers=`` function, an
     ``ssl_context`` or a custom destination's own attribute is where a record goes, or with
     whose credentials. Merging by ``config`` sent a tenant's records with another's token.
     ``named`` collects the objects the key names by their address, to be kept with it.
+    ``shared``: without what is one record's own (``of_each_record``).
     """
     state = {k: v for k, v in vars(destination).items() if k not in _SET_BY_THE_GROUP}
-    if destination.of_each_record:
+    if shared:
         own = destination.of_each_record
         state["config"] = {k: v for k, v in destination.config.items() if k not in own}
     state["retry_config"] = repr(destination.retry_config)

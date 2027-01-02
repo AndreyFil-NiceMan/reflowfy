@@ -76,7 +76,8 @@ class BaseDestination(ABC):
     of_each_record: Tuple[str, ...] = ()
     """Config keys whose value belongs to the one record a ``@destination(per_record=True)``
     built this for. Destinations that differ only there are one destination: its requests share
-    their limits, and one that fails lets those on the wire end."""
+    their limits, and one that fails lets those on the wire end. Not optional ones: each of
+    those may fail alone."""
 
     def __init__(self, config: Dict[str, Any], retry_config: Optional[RetryConfig] = None):
         """

@@ -2,13 +2,14 @@ feature = "@destination(per_record=True) alone decides that an api_destination s
 no_plan = "the user chose it on 2027-01-02: per_record leaves api_destination at once, body=record['x'] works"
 
 [[cover]]
-what = "An api_destination returned from a @destination(per_record=True) function sends one request per record: body= as given, the record when none is given, nothing for body=None, GET and HEAD; equal requests are all sent (issue 394). Records that differ in body= alone go to one destination: no advice to use templates, and one that fails lets the requests on the wire end"
+what = "An api_destination returned from a @destination(per_record=True) function sends one request per record: body= as given, the record when none is given, nothing for body=None, GET and HEAD; equal requests are all sent (issue 394). Records that differ in body= alone go to one destination: no advice to use templates, and one that fails lets the requests on the wire end. An optional one fails for its record alone"
 crosses = "nothing"
 source = ["reflowfy/destinations/api.py", "reflowfy/destinations/record.py", "reflowfy/destinations/base.py"]
 unit = [
     "tests/unit/test_api_destination.py::TestPerRecord::test_the_decorator_makes_it_one_request_per_record",
     "tests/unit/test_api_destination.py::TestPerRecord::test_records_that_differ_in_the_body_are_one_destination",
     "tests/unit/test_api_destination.py::TestPerRecord::test_one_built_once_serves_a_job_and_each_record",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_an_optional_request_fails_for_its_record_alone",
     "tests/unit/test_api_destination.py::TestPerRecord::test_body_with_body_field_rejected",
     "tests/unit/test_destination_pool.py::TestDestinationPerRecordAdvice::test_quiet_for_small_jobs_and_grouped_records",
 ]

@@ -28,7 +28,7 @@ missing placeholder field or a non-dict `params_field` fails the job before its 
 It has no `per_record=` of its own (removed 2027-01): the router asks every destination it is given
 for `for_each_record()`, and `as_destination` asks what `define_destination` returned
 `check_for_the_job()`, which raises for a placeholder, `body_field`, `params_field` or a `headers`
-function. With `body=record["x"]` each record has a destination of its own, so the router's
+function. `body=record["x"]` is kept per record by the router (`own_config`, `rules/destinations.md`). Its
 `check_records` builds every request before the first is sent, and errors name the place in the
 job (`records_at`), not "record 1 of 1". `for_each_record` is a **copy**, kept on the original: one built once may be a whole
 job's elsewhere. Outside a router a POST/PUT/PATCH with no body logs `api_request_without_body` once per method and host. Its `identity_config()` is

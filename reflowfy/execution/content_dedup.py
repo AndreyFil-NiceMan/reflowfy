@@ -105,7 +105,7 @@ def _account_fingerprint(destination: str, config: Dict[str, Any]) -> Dict[str, 
     return {"credential": hashlib.sha256(text.encode()).hexdigest()}
 
 
-def destination_identity(destination: Any) -> Dict[str, Any]:
+def destination_identity(destination: Any, record: Any = None) -> Dict[str, Any]:
     """Where a job writes: the destination's class plus its config, credentials hashed.
 
     Part of every record's hash so the same records sent somewhere else (another
@@ -121,6 +121,8 @@ def destination_identity(destination: Any) -> Dict[str, Any]:
     as new work (a duplicate write, never a lost one) — but it also means dedup never
     matches such a destination. Declare what actually identifies the destination with
     ``api_destination(..., dedup_identity=...)`` to opt in.
+
+    ``record``: one of those sent there, when the destination holds a part of its config for each.
     """
     name = type(destination).__name__
     explicit = getattr(destination, "dedup_identity", None)
@@ -131,6 +133,8 @@ def destination_identity(destination: Any) -> Dict[str, Any]:
         identity_config() if callable(identity_config) else getattr(destination, "config", None)
     )
     settings = cast(Dict[str, Any], config) if isinstance(config, dict) else {}
+    if record is not None:
+        settings = {**settings, **destination.own_config[id(record)]}
     return {
         "type": name,
         "config": without_secrets(settings),
@@ -140,10 +144,8 @@ def destination_identity(destination: Any) -> Dict[str, Any]:
 
 def with_place(identity: Dict[str, Any], destination: Any, record: Any) -> Dict[str, Any]:
     """``identity``, with where ``record`` goes inside ``destination`` when the record decides it."""
-    own = getattr(destination, "own_config", None)
-    if own is not None and "config" in identity:
-        config = {**identity["config"], **without_secrets(own[id(record)])}
-        identity = {**identity, "config": config}
+    if getattr(destination, "own_config", None) is not None:
+        identity = destination_identity(destination, record)  # credentials in its body too
     place_of = getattr(destination, "record_place", None)
     place = place_of(record) if callable(place_of) else None
     return identity if place is None else {**identity, "place": place}

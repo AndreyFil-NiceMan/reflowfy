@@ -12,7 +12,7 @@ import pytest
 
 from reflowfy import destination
 from reflowfy.destinations.api import ApiDestination, api_destination
-from reflowfy.destinations.fan_out import as_destination
+from reflowfy.destinations.fan_out import as_destination, fan_out
 from reflowfy.execution.content_dedup import destination_identity, with_place
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 
@@ -678,12 +678,42 @@ class TestPerRecord:
             return api_destination(url=url, body=record["x"])
 
         router = destination("ut_ids", per_record=True)(build)()
-        records = [{"x": 1}, {"x": {"a": 1}}]
+        records = [{"x": 1}, {"x": {"a": 1}}, {"x": {"token": "b"}}, {"x": {"token": "c"}}]
         await router.route(records, {})
+        places: List[Any] = []
         for record in records:
             (target,) = router.destinations_for(record)
-            place = with_place(destination_identity(target), target, record)
-            assert place["config"] == {**was, "body": record["x"], "per_record": False}
+            places.append(with_place(destination_identity(target), target, record))
+            # What a destination made for this record alone has, its body's token hashed too.
+            alone = api_destination(url=url, body=record["x"]).for_each_record()
+            assert places[-1] == destination_identity(alone)
+        assert places[2] != places[3]
+
+    async def test_an_optional_request_fails_for_its_record_alone(self, mock_response):
+        """Joined with the others' requests, its failure stopped theirs, or was the job's."""
+        sent: List[Any] = []
+
+        async def request(self: Any, built: Any) -> None:
+            body = built.body.encoded().decode()
+            if body == "bad":
+                raise PermanentDestinationError("api", "HTTP 400")
+            sent.append(body)
+
+        def build(record: Any, params: Any) -> Any:
+            extra = api_destination(url="https://api.example.com/u", body=record["x"])
+            if record["x"] == "must":
+                return extra
+            same = api_destination(url="https://api.example.com/u", body=record["id"])
+            main = api_destination(url="https://api.example.com/u", body=record["id"])
+            return fan_out(extra, same, main, optional=[extra, same])
+
+        router = destination("ut_opt", per_record=True, concurrency=1)(build)()
+        records = [{"id": i, "x": x} for i, x in enumerate(["bad", "must", "b", "c"])]
+        with patch.object(ApiDestination, "_request", request):
+            await router.send(records, {})
+        # Each record's own id once, though an optional request is equal to it.
+        assert sorted(sent) == ["0", "2", "3", "b", "c", "must"]
+        assert router.failed_optional == ["ApiDestination"]
 
 
 class TestPerRecordRetryResumes:

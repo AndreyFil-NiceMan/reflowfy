@@ -400,7 +400,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
             each = copy.copy(self)
             each.config = {**self.config, "per_record": True}
             each.record_pacing = "per_request"  # a record rate limit: one token per request
-            if self._body_given:
+            if self._body_given and type(self) is ApiDestination:  # a subclass may read config
                 each.of_each_record = ("body",)
             each._used_pool = each._own_pool = None
             self._each_record = each
@@ -643,7 +643,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
 
     def check_records(self, records: List[Any]) -> None:
         """A record whose request cannot be built fails the job with nothing sent, also when
-        each record has a destination of its own (``body=record["x"]``)."""
+        the job goes to other destinations too."""
         if self.config["per_record"]:
             self._build_requests(records)
 

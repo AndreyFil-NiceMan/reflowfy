@@ -437,9 +437,9 @@ class TestGroups:
         """Its body, the whole job's, was gone through for every record: minutes."""
         looked: List[Any] = []
 
-        def key(made: Any, named: Any) -> str:
+        def key(made: Any, *rest: Any) -> str:
             looked.append(made)
-            return _group_key(made, named)
+            return _group_key(made, *rest)
 
         monkeypatch.setattr("reflowfy.destinations.record._group_key", key)
         records = [{"id": i} for i in range(500)]
