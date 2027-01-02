@@ -1,0 +1,55 @@
+feature = "The history notices an address that reaches several shards"
+no_plan = "a bug fix: behind an address that reaches several ClickHouse servers the same question got another answer on each read, and nothing said so"
+
+[[cover]]
+what = """`one_shard.look` opens new connections one after another (the sync's client has a pool of
+its own, so that it can) and says which servers do not hold the same rows: a table of its own beside any other
+server, two Keeper paths, or one replica name on two servers. The replicas of one shard, an engine
+whose rows are shared, a server without the table beside a replica, and a query that fails are not a
+split."""
+crosses = "nothing"
+source = ["reflowfy/analytics/one_shard.py", "reflowfy/analytics/client.py"]
+unit = [
+    "tests/unit/test_analytics_one_shard.py::test_two_servers_with_tables_of_their_own_are_split",
+    "tests/unit/test_analytics_one_shard.py::test_the_replicas_of_one_shard_are_not_split",
+    "tests/unit/test_analytics_one_shard.py::test_two_shards_are_split",
+    "tests/unit/test_analytics_one_shard.py::test_servers_that_may_hold_the_same_rows_are_not_called_split",
+    "tests/unit/test_analytics_schema.py::TestClient::test_reconnect_opens_a_new_connection_and_close_keeps_none",
+]
+e2e = ["tests/e2e/cli/test_analytics_cli.py::test_init_makes_a_database_status_calls_ready"]
+
+[cover.observability]
+none = "It answers its two callers, which log what it found (below)."
+
+[[cover]]
+what = """The sync copies nothing to an address seen to be split (Postgres keeps the rows up to
+ANALYTICS_MAX_HOLD_HOURS); its log, GET /analytics/status and
+reflowfy_analytics_sync_errors_total{stream="split"} say why. It looks
+before the first send, after any failure and every five minutes, and goes on once a longer look
+finds one shard. A look that could not finish stops nothing."""
+crosses = "nothing"
+source = ["reflowfy/reflow_manager/analytics_sync.py"]
+unit = [
+    "tests/unit/test_analytics_sync.py::TestASplitAddress::test_nothing_is_copied_and_the_log_and_the_status_say_why",
+    "tests/unit/test_analytics_sync.py::TestASplitAddress::test_a_split_that_comes_later_is_found_while_it_copies",
+    "tests/unit/test_analytics_sync.py::TestASplitAddress::test_a_known_split_is_over_only_when_a_longer_look_finds_none",
+    "tests/unit/test_analytics_sync.py::TestASplitAddress::test_a_look_that_could_not_finish_stops_nothing",
+]
+e2e = ["tests/e2e/test_analytics_history.py::test_a_runs_history_matches_postgres"]
+
+[cover.observability]
+logs = ["analytics_split_unchecked"]
+
+[[cover]]
+what = """`reflowfy analytics init` and `status` exit 1 for a split address, naming the servers and
+what to do, never a credential; an address that could not be checked is said and passes."""
+crosses = "nothing"
+source = ["reflowfy/cli/commands/analytics_cmd.py"]
+unit = [
+    "tests/unit/test_cli_analytics.py::test_an_address_that_reaches_two_servers_is_not_ready",
+    "tests/unit/test_cli_analytics.py::test_status_says_when_the_address_could_not_be_checked",
+]
+e2e = ["tests/e2e/cli/test_analytics_cli.py::test_init_makes_a_database_status_calls_ready"]
+
+[cover.observability]
+logs = ["analytics_address_split"]

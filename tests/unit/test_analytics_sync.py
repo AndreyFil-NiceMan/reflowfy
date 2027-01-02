@@ -13,9 +13,10 @@ from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from analytics_support import FakeClickHouse, settings
+from analytics_support import FakeClickHouse, Server, settings
 from reflowfy.reflow_manager import periodic
 from reflowfy.analytics import schema
+from reflowfy.analytics.one_shard import CONNECTIONS, CONNECTIONS_TO_CLEAR, Look
 from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager import analytics_sync
@@ -835,6 +836,85 @@ class TestFailures:
         sync.tick()
         sync.tick()
         assert clickhouse.ids("executions", "execution_id") == ["e1"]
+
+
+class TestASplitAddress:
+    def test_nothing_is_copied_and_the_log_and_the_status_say_why(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, caplog: Any
+    ) -> None:
+        add_execution(db)
+        clickhouse.servers = [Server("a"), Server("b")]
+        sync = make_sync(factory, clickhouse)
+        errors = metrics.analytics_sync_errors_total.labels(stream="split")
+        before = errors._value.get()
+        caplog.set_level(logging.WARNING, logger=analytics_sync.__name__)
+        sync.tick()
+        assert clickhouse.ids("executions", "execution_id") == []
+        assert mark(db, EXECUTIONS) is None  # Postgres keeps the run: the purge waits for it
+        [line] = [r for r in caplog.records if getattr(r, "event", "") == "analytics_sync_failed"]
+        assert "do not hold the same rows (host-a, host-b)" in line.getMessage()
+        assert line.error_type == "HistorySplit"
+        status = analytics_sync.sync_status(db, sync.settings)
+        assert (status["last_error_type"], status["last_error_stream"]) == ("HistorySplit", "split")
+        assert errors._value.get() - before == 1
+
+        clickhouse.servers = [Server("a")]  # the address was mended
+        sync.tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+        assert analytics_sync.sync_status(db, sync.settings)["last_error_type"] is None
+
+    def test_a_split_that_comes_later_is_found_while_it_copies(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(analytics_sync.time, "monotonic", lambda: now[0])
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        looked = clickhouse.connections
+        clickhouse.servers = [Server("a"), Server("b")]
+        now[0] += analytics_sync.SPLIT_LOOK_SECONDS - 1
+        sync.tick()
+        assert clickhouse.connections == looked  # not on every tick
+        now[0] += 1
+        add_execution(db)
+        sync.tick()
+        assert clickhouse.connections > looked
+        assert clickhouse.ids("executions", "execution_id") == []
+
+    def test_a_known_split_is_over_only_when_a_longer_look_finds_none(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        asked: List[int] = []
+        answers = [Look(2, ["a", "b"]), Look(0, [], "TimeoutError"), Look(64, [])]
+
+        def look(_client: Any, _settings: Any, connections: int) -> Look:
+            asked.append(connections)
+            return answers[len(asked) - 1]
+
+        monkeypatch.setattr(analytics_sync.one_shard, "look", look)
+        add_execution(db)
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        sync.tick()  # it could not look: still split
+        assert clickhouse.ids("executions", "execution_id") == []
+        sync.tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+        assert asked == [CONNECTIONS, CONNECTIONS_TO_CLEAR, CONNECTIONS_TO_CLEAR]
+
+    def test_a_look_that_could_not_finish_stops_nothing(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any, caplog: Any
+    ) -> None:
+        monkeypatch.setattr(
+            analytics_sync.one_shard, "look", lambda *_: Look(0, [], "DatabaseError")
+        )
+        caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
+        add_execution(db)
+        make_sync(factory, clickhouse).tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+        [line] = [
+            r for r in caplog.records if getattr(r, "event", "") == "analytics_split_unchecked"
+        ]
+        assert line.error_type == "DatabaseError"
 
 
 class TestTheRestOfTheManager:
