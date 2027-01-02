@@ -1,4 +1,4 @@
-from collections import UserDict
+from collections import UserDict, defaultdict
 
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
@@ -286,8 +286,18 @@ def test_a_field_that_is_nowhere_still_fails(record):
         record_identity(record, "id", {})
 
 
-def test_a_record_that_is_no_dict_is_still_asked_itself():
+@pytest.mark.parametrize(
+    ("record", "key"), [({"data": {"id": None}}, "id"), ({"customer": {"id": None}}, "customer.id")]
+)
+def test_a_null_found_elsewhere_is_no_identity(record, key):
+    """Every record with one would share it, and only the first would be sent."""
+    with pytest.raises(KeyError, match=f"dedup_key '{key}': a record's field '{key}' is null"):
+        record_identity(record, key, {})
+
+
+def test_a_mapping_of_the_authors_own_is_still_asked_itself():
     assert record_identity(UserDict({"id": 3}), "id", {}) == 3
+    assert record_identity(defaultdict(int), "id", {}) == 0
 
 
 def test_a_key_function_missing_a_key_names_the_function_and_the_key():

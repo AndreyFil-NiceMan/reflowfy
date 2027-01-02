@@ -15,7 +15,7 @@ Used by ``kafka_destination`` (``headers=``, ``key=``) and ``api_destination`` (
 """
 
 import re
-from typing import Any, Callable, Dict, NamedTuple, Optional, cast
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, cast
 
 PLACEHOLDER = re.compile(r"\{(\w+(?:\.\w+)*)\}")
 
@@ -68,14 +68,11 @@ def lookup(record: Any, path: str) -> Any:
     return value
 
 
-def field_value(record: Any, path: str) -> Any:
-    """The value at ``path`` with its own type, in the record or else under ``data``, where a
-    source puts what it fetched. ``KeyError`` when neither has it."""
-    for place in (record, lookup(record, "data")):
-        value = lookup(place, path)
-        if value is not _MISSING:
-            return value
-    raise KeyError(path)
+def values_at(record: Any, path: str) -> List[Any]:
+    """What is at ``path`` in the record, then under ``data``, where a source puts what it
+    fetched: each with its own type, and only where there is something."""
+    found = (lookup(place, path) for place in (record, lookup(record, "data")))
+    return [value for value in found if value is not _MISSING]
 
 
 def key_value(record: Any, path: str) -> Optional[str]:

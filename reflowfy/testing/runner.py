@@ -413,8 +413,7 @@ def execute(
                     job.fetched = fetched if raw is None else to_json_safe(raw)[:remaining]
                     _log_job(job, job_logger or logger)
                     if not fork.enable_duplicate_records:
-                        # The worker reads every record's key before it sends any, and a key
-                        # that a record lacks fails the job.
+                        # A record without its dedup_key fails the job on the worker.
                         for record in job.records:
                             record_identity(record, fork.dedup_key, job_params)
                     if job.records and send and sender is not None:

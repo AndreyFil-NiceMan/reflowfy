@@ -71,8 +71,9 @@ class OrdersPerTenant(AbstractPipeline[TenantParams]):
 
 A callable gets `(record, runtime_params)` — use the params when part of the identity lives only
 there — and must be wrapped in `staticmethod` in a class body. A field's name is looked up in the
-record, then under `data` (`record_templates.field_value`; the record's own field first and the
-value's type kept, or stored hashes change). A missing field fails the job (`KeyError`) instead of
+record, then under `data` (`record_templates.values_at`; the record's own field first and the
+value's type kept, or stored hashes change). A null under `data` fails like a missing field; a null
+in the record's own field is an identity that all such records share, as it always was. A missing field fails the job (`KeyError`) instead of
 sending unchecked, and `testing/runner.execute` reads every record's key too, so `reflowfy test`
 and `run_pipeline` fail as the worker would. A key that leaves a field out means a change to that
 field is **not** resent until the claim expires. `dedup_key` with `enable_duplicate_records = True`
