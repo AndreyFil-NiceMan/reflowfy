@@ -42,7 +42,10 @@ unit = [
     "tests/unit/test_manager_app_routes.py::test_retry_failed_says_when_waiting_cannot_help",
     "tests/unit/test_analytics_sync.py::TestASplitAddress::test_a_look_that_could_not_finish_stops_nothing",
 ]
-e2e = ["tests/e2e/test_split_history.py::test_nothing_is_copied_to_an_address_that_reaches_two_servers"]
+e2e = [
+    "tests/e2e/test_split_history.py::test_nothing_is_copied_to_an_address_that_reaches_two_servers",
+    "tests/e2e/test_analytics_history.py::test_a_retry_waits_for_history_unless_forced",
+]
 
 [cover.observability]
 logs = ["analytics_split_unchecked"]
