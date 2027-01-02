@@ -1,7 +1,7 @@
-// The form that queues a run for later: from nothing and from an execution. The clocks stand at a
+// The form that queues a run for later: from one queued before and from an execution. The clocks stand at a
 // Thursday noon, UTC.
 import type { Page } from '@playwright/test'
-import { execution, listedPipeline, stats } from '../../fake/api'
+import { archivedRow, execution, listedPipeline, stats } from '../../fake/api'
 import { expect, open, openPipelines, pick, stopClocks, test, titled, toast } from '../fixtures'
 
 test.use({ timezoneId: 'UTC' })
@@ -13,23 +13,23 @@ const HOUR_ON = '2026-12-17T13:00'
 test.beforeEach(async ({ page, api }) => {
   await stopClocks(page, api, NOON)
   api.db.dlq = []
+  api.db.archive = [archivedRow({ id: 5 }), archivedRow({ id: 6, pipeline_name: 'enrich_users' })]
   api.db.executions = [execution({ state: 'completed', created_at: at(-60), completed_at: at(-50), updated_at: at(-50) })]
 })
 
-const form = (page: Page) => page.getByRole('dialog', { name: 'Queue a run for later' })
+const form = (page: Page) => page.getByRole('dialog', { name: 'Queue again' })
 const field = (page: Page, name: string | RegExp) => page.getByRole('dialog').getByLabel(name)
 const submit = (page: Page) => page.getByRole('dialog').getByRole('button', { name: 'Queue run' })
 const problem = (page: Page) => page.getByRole('dialog').getByRole('alert').last()
 
-async function openForm(page: Page) {
-  await page.getByRole('button', { name: 'Queue a run' }).first().click()
+async function openForm(page: Page, pipeline = 'orders_sync') {
+  await page.getByRole('row', { name: pipeline }).getByRole('button', { name: 'Queue again…' }).click()
   await expect(form(page)).toBeVisible()
 }
 
 test('a run is queued with its parameters, limits, time and reason, and leads to the DLQ', async ({ page, api, server }) => {
-  await open(page, '/dlq', server)
+  await open(page, '/dlq?tab=archive', server)
   await openForm(page)
-  await pick(page, field(page, 'Pipeline'), /\/orders_sync$/)
   await expect(field(page, /Job rate limit/)).toHaveAttribute('placeholder', 'Pipeline default: 120')
   await expect(field(page, 'Start at')).toHaveValue(HOUR_ON)
   await pick(page, field(page, /^region/), 'eu')
@@ -54,9 +54,8 @@ test('a run is queued with its parameters, limits, time and reason, and leads to
 })
 
 test('what is left empty is not sent: the pipeline’s own limits and defaults hold', async ({ page, api, server }) => {
-  await open(page, '/dlq', server)
-  await openForm(page)
-  await pick(page, field(page, 'Pipeline'), /enrich_users$/)
+  await open(page, '/dlq?tab=archive', server)
+  await openForm(page, 'enrich_users')
   await field(page, /^records/).fill('[1, 2]')
   await submit(page).click()
   await expect(toast(page)).toContainText('enrich_users queued for')
@@ -68,10 +67,9 @@ test.describe('in another time zone', () => {
   test('the time is the reader’s own, and the wait counts from the server’s clock', async ({ page, api, server }) => {
     // The deployment is 10 minutes ahead of this computer.
     Object.defineProperty(api, 'ahead', { get: () => NOON + 600_000 - Date.now(), configurable: true })
-    await open(page, '/dlq', server)
-    await openForm(page)
+    await open(page, '/dlq?tab=archive', server)
+    await openForm(page, 'enrich_users')
     await expect(field(page, 'Start at')).toHaveValue('2026-12-17T08:00')
-    await pick(page, field(page, 'Pipeline'), /enrich_users$/)
     await field(page, /^records/).fill('["a"]')
     await submit(page).click()
     await expect(toast(page)).toContainText('enrich_users queued for 17/12/2026, 08:00:00.')
@@ -80,14 +78,8 @@ test.describe('in another time zone', () => {
 })
 
 test('each thing that is wrong is said where it is, and nothing is sent', async ({ page, api, server }) => {
-  await open(page, '/dlq', server)
+  await open(page, '/dlq?tab=archive', server)
   await openForm(page)
-  await submit(page).click()
-  await expect(problem(page)).toHaveText('Choose a pipeline.')
-  await expect(field(page, 'Pipeline')).toBeFocused()
-  await expect(field(page, 'Pipeline')).toHaveAttribute('aria-invalid', 'true')
-
-  await pick(page, field(page, 'Pipeline'), /\/orders_sync$/)
   await expect(page.getByRole('dialog').getByRole('alert')).toHaveCount(0)
   await submit(page).click()
   await expect(problem(page)).toHaveText('Fix first: region.')
@@ -112,9 +104,8 @@ test('each thing that is wrong is said where it is, and nothing is sent', async 
 test('what the manager warned of is told with the run', async ({ page, api, server }) => {
   api.db.pipelines[0].parameters = []
   api.db.warnings = ["parameters ignored, not declared by orders_sync: 'colour' (did you mean 'color'?)"]
-  await open(page, '/dlq', server)
+  await open(page, '/dlq?tab=archive', server)
   await openForm(page)
-  await pick(page, field(page, 'Pipeline'), /\/orders_sync$/)
   await expect(form(page)).toContainText('orders_sync declares no parameters, so nothing checks these.')
   await field(page, /^Parameters/).fill('[1]')
   await submit(page).click()
@@ -127,9 +118,8 @@ test('what the manager warned of is told with the run', async ({ page, api, serv
 
 test('refused, the form stays as it was and can be sent again', async ({ page, api, server }) => {
   const heal = api.fail('POST', /^\/dlq\/schedule$/, 404, { detail: "Pipeline 'orders_sync' not found" })
-  await open(page, '/dlq', server)
+  await open(page, '/dlq?tab=archive', server)
   await openForm(page)
-  await pick(page, field(page, 'Pipeline'), /\/orders_sync$/)
   await pick(page, field(page, /^region/), 'eu')
   const release = server.hold('POST', /^\/dlq\/schedule$/)
   await submit(page).click()
@@ -146,9 +136,8 @@ test.describe('closed while it is being sent', () => {
   for (const refused of [true, false])
     test(refused ? 'a refusal is told all the same, and the form that is open by then stays' : 'a run that was queued does not close the form that is open by then', async ({ page, api, server }) => {
       if (refused) api.fail('POST', /^\/dlq\/schedule$/, 404, { detail: 'not today' })
-      await open(page, '/dlq', server)
+      await open(page, '/dlq?tab=archive', server)
       await openForm(page)
-      await pick(page, field(page, 'Pipeline'), /\/orders_sync$/)
       await pick(page, field(page, /^region/), 'eu')
       const release = server.hold('POST', /^\/dlq\/schedule$/)
       await submit(page).click()
@@ -163,7 +152,7 @@ test.describe('closed while it is being sent', () => {
 })
 
 test('leaving asks before what was typed is lost', async ({ page, server }) => {
-  await open(page, '/dlq', server)
+  await open(page, '/dlq?tab=archive', server)
   await openForm(page)
   await form(page).getByRole('button', { name: 'Cancel' }).click()
   await expect(form(page)).toBeHidden()
@@ -183,75 +172,37 @@ test('leaving asks before what was typed is lost', async ({ page, server }) => {
   await expect(field(page, /^Reason/)).toHaveValue('')
 })
 
-test.describe('copied from an execution', () => {
-  test('its parameters come later and wipe nothing that was typed, and its credentials do not come', async ({ page, api, server }) => {
-    const old = execution({ execution_id: 'e-copy-0009', state: 'completed', rate_limit: 45, record_rate_limit: null, reason: 'that one', created_at: at(-200), completed_at: at(-190) })
-    api.db.executions.push(old)
-    api.db.pipelines[0].record_rate_limit = 500
-    api.db.stats.set(old.execution_id, stats(old, { runtime_params: { region: '***', limit: 7, tags: ['postgres://u:***@db/x'], filters: { vip: true } } }))
-    await open(page, '/dlq', server)
-    await openForm(page)
-    const release = server.hold('GET', /e-copy-0009\/stats$/)
-    // No pipeline is chosen yet: every run is offered, with its pipeline.
-    await pick(page, field(page, /^Copy from an execution/), 'orders_sync · e-copy-0 · Today 08:40 · completed')
-    await expect(field(page, 'Pipeline')).toContainText('sales/orders_sync')
-    await expect(form(page).getByRole('status')).toHaveText('Reading that run’s parameters…')
-    await expect(submit(page)).toBeDisabled()
-    await expect(field(page, /Job rate limit/)).toHaveValue('45')
-    // It went without a record limit, which its pipeline has by now: empty would bring that one in.
-    await expect(field(page, /Record rate limit/)).toHaveValue('0')
-    await field(page, /^limit/).fill('42')
-    // Enter in a field does not send a form that is still being filled in.
-    await field(page, /^limit/).press('Enter')
-    release()
-    await expect(field(page, /^filters/)).toHaveValue('{"vip":true}')
-    await expect(field(page, /^limit/)).toHaveValue('42')
-    await expect(form(page).getByText('It holds a credential, which is masked here')).toHaveCount(2)
-    // Its reason was for that run.
-    await expect(field(page, /^Reason/)).toHaveValue('')
-    await pick(page, field(page, /^region/), 'us')
-    await submit(page).click()
-    await expect(toast(page)).toContainText('orders_sync queued for')
-    const sent = api.sent('POST', /^\/dlq\/schedule$/)
-    expect(sent).toHaveLength(1)
-    expect(sent[0].body).toEqual({ pipeline_name: 'orders_sync', job_payload: { region: 'us', limit: 42, filters: { vip: true } }, delay_minutes: 60, rate_limit: 45, record_rate_limit: 0 })
-  })
-
-  test('another pipeline starts over, and offers its own runs only', async ({ page, api, server }) => {
-    const push = execution({ execution_id: 'e-push-0003', pipeline_name: 'enrich_users', state: 'completed', created_at: at(-90), completed_at: at(-80), rate_limit: 5 })
-    api.db.executions.push(push, execution({ execution_id: 'e-gone-0004', pipeline_name: 'not_registered', state: 'completed', created_at: at(-99) }))
-    api.db.stats.set(push.execution_id, stats(push, { runtime_params: { records: { count: 6400 }, ratio: 1 } }))
-    await open(page, '/dlq', server)
-    await openForm(page)
-    await field(page, /^Copy from an execution/).click()
-    await expect(page.getByRole('option')).toHaveText(['Start from the defaults', /^orders_sync · e-run-00/, /^enrich_users · e-push-0/])
-    await expect(page.getByRole('combobox', { name: /^Search/ })).toBeFocused()
-    await page.keyboard.press('Escape')
-    await pick(page, field(page, 'Pipeline'), /enrich_users$/)
-    await field(page, /^Reason/).fill('same again')
-    await pick(page, field(page, /^Copy from an execution/), 'e-push-0 · Today 10:30 · completed')
-    await expect(form(page)).toContainText('That run pushed 6,400 records. Only their number is kept, so paste the records again.')
-    await expect(field(page, /^records/)).toHaveValue('')
-    await expect(field(page, /^ratio/)).toHaveValue('1')
-
-    await pick(page, field(page, /^Copy from an execution/), 'Start from the defaults')
-    await expect(field(page, /^ratio/)).toHaveValue('0.5')
-    await expect(field(page, /Job rate limit/)).toHaveValue('')
-    await expect(field(page, /^Reason/)).toHaveValue('same again')
-    await pick(page, field(page, 'Pipeline'), /\/orders_sync$/)
-    await expect(field(page, /^region/)).toContainText('Choose…')
-  })
-
-  test('a run that was purged meanwhile leaves the form to be filled in by hand', async ({ page, api, server }) => {
-    await open(page, '/dlq', server)
-    await openForm(page)
-    api.fail('GET', /e-run-0001\/stats$/, 404, { detail: 'Execution not found' })
-    await pick(page, field(page, /^Copy from an execution/), /e-run-00/)
-    await pick(page, field(page, /^region/), 'us')
-    await expect(submit(page)).toBeEnabled()
-    await submit(page).click()
-    await expect(toast(page)).toContainText('orders_sync queued for')
-  })
+test('sent to the DLQ, the parameters of a run come later and wipe nothing that was typed, and its credentials do not come', async ({ page, api, server }) => {
+  const old = execution({ execution_id: 'e-copy-0009', state: 'completed', rate_limit: 45, record_rate_limit: null, reason: 'that one', created_at: at(-200), completed_at: at(-190) })
+  api.db.executions.push(old)
+  api.db.pipelines[0].record_rate_limit = 500
+  api.db.stats.set(old.execution_id, stats(old, { runtime_params: { region: '***', limit: 7, tags: ['postgres://u:***@db/x'], filters: { vip: true } } }))
+  const release = server.hold('GET', /e-copy-0009\/stats$/)
+  await open(page, '/executions/e-copy-0009', server)
+  await page.getByRole('button', { name: /More/ }).click()
+  await page.getByRole('menuitem', { name: /Send to DLQ/ }).click()
+  const panel = page.getByRole('dialog', { name: 'Send to the DLQ' })
+  const queue = panel.getByRole('button', { name: 'Queue run' })
+  await expect(panel.getByRole('status')).toHaveText('Reading that run’s parameters…')
+  await expect(queue).toBeDisabled()
+  await expect(panel.getByLabel(/Job rate limit/)).toHaveValue('45')
+  await panel.getByLabel(/^limit/).fill('42')
+  // Enter in a field does not send a form that is still being filled in.
+  await panel.getByLabel(/^limit/).press('Enter')
+  release()
+  await expect(panel.getByLabel(/^filters/)).toHaveValue('{"vip":true}')
+  // It went without a record limit, which its pipeline has by now: empty would bring that one in.
+  await expect(panel.getByLabel(/Record rate limit/)).toHaveValue('0')
+  await expect(panel.getByLabel(/^limit/)).toHaveValue('42')
+  await expect(panel.getByText('It holds a credential, which is masked here')).toHaveCount(2)
+  // Its reason was for that run.
+  await expect(panel.getByLabel(/^Reason/)).toHaveValue('')
+  await pick(page, panel.getByLabel(/^region/), 'us')
+  await queue.click()
+  await expect(toast(page)).toContainText('orders_sync queued for')
+  const sent = api.sent('POST', /^\/dlq\/schedule$/)
+  expect(sent).toHaveLength(1)
+  expect(sent[0].body).toEqual({ pipeline_name: 'orders_sync', job_payload: { region: 'us', limit: 42, filters: { vip: true } }, delay_minutes: 60, rate_limit: 45, record_rate_limit: 0 })
 })
 
 test('a run is sent to the DLQ from its own panel, filled in from it', async ({ page, api, server }) => {
@@ -276,7 +227,7 @@ test('a run is sent to the DLQ from its own panel, filled in from it', async ({ 
   ])
 })
 
-test('a pipeline whose parameters clash with the run route has no Run button, but can be queued', async ({ page, api, server }) => {
+test('a pipeline whose parameters clash with the run route has no Run button, but can be queued again', async ({ page, api, server }) => {
   api.db.pipelines = [listedPipeline({ name: 'clashing', run_path: null }), listedPipeline({ name: 'plain', run_path: '/pipelines/plain/run' })]
   await openPipelines(page, server)
   await expect(page.getByRole('link', { name: 'Run plain' })).toBeVisible()
@@ -284,8 +235,9 @@ test('a pipeline whose parameters clash with the run route has no Run button, bu
   const none = page.getByText('No run route')
   await expect(none).toHaveCount(1)
   await expect(none).toHaveAttribute('title', /clashing/)
-  await open(page, '/dlq', server)
-  await openForm(page)
-  await field(page, 'Pipeline').click()
-  await expect(page.getByRole('option', { name: /clashing$/ })).toBeVisible()
+  // Its panel has no form either; one queued before, through the API, can be queued again.
+  api.db.archive = [archivedRow({ id: 5, pipeline_name: 'clashing' })]
+  await open(page, '/dlq?tab=archive', server)
+  await openForm(page, 'clashing')
+  await expect(submit(page)).toBeEnabled()
 })
