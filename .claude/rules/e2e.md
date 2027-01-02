@@ -27,7 +27,8 @@ paths:
 # uv.lock changes); each `test` resets Postgres, Kafka topics, ES indices and the mocks.
 # Skips what only the full run tests (wheel, scaffolded Dockerfiles, image builds),
 # so the e2e gate keeps using run_e2e_tests.sh. Shares e2e_workspace/,
-# the container names and the lock with it. Shared steps: scripts/e2e_lib.sh.
+# the container names and the lock with it (one lock per machine, ~/.cache/reflowfy/e2e.lock:
+# a run in another checkout waits for this one). Shared steps: scripts/e2e_lib.sh.
 ./scripts/e2e_dev.sh up                    # start / bring up to date (idempotent)
 ./scripts/e2e_dev.sh test                  # reset + all of tests/e2e/ in three phases (~105 s,
                                            # was 235): parallel by file (-n E2E_XDIST, 6), then the

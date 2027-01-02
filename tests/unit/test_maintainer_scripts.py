@@ -3,6 +3,7 @@
 import asyncio
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -78,6 +79,52 @@ def test_the_e2e_runner_refuses_what_it_does_not_know(tmp_path: Path, arguments:
     done = _run(tmp_path, "run_e2e_tests.sh", *arguments)
     assert done.returncode == 2 and arguments[0] in done.stdout
     assert _docker_calls(tmp_path) == ""
+
+
+def test_an_e2e_run_waits_for_one_in_another_checkout(tmp_path: Path) -> None:
+    """Two checkouts share the container names, so the second must not start on the first."""
+
+    def start(checkout: str) -> "subprocess.Popen[str]":
+        scripts = tmp_path / checkout / "scripts"
+        scripts.mkdir(parents=True)
+        for name in ("e2e_dev.sh", "e2e_lib.sh"):
+            shutil.copy(SCRIPTS / name, scripts / name)
+        # `down` with a workspace calls docker; the stub stays in it until `go` exists.
+        (tmp_path / checkout / "e2e_workspace").mkdir()
+        (tmp_path / checkout / "e2e_workspace" / "docker-compose.yml").touch()
+        return subprocess.Popen(
+            ["bash", str(scripts / "e2e_dev.sh"), "down"],
+            env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "HOME": str(tmp_path)},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    (tmp_path / "bin").mkdir()
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text(f"""#!/bin/bash
+echo "$PWD" >> {tmp_path}/docker.log
+until [ -e {tmp_path}/go ]; do sleep 0.02; done
+""")
+    docker.chmod(0o755)
+
+    first = start("first")
+    second = None
+    try:
+        while not _docker_calls(tmp_path):
+            assert first.poll() is None, first.communicate()[0]
+            time.sleep(0.02)
+        second = start("second")
+        assert second.stdout is not None
+        waiting = second.stdout.readline()
+        assert "waiting for: e2e_dev.sh" in waiting and str(tmp_path / "first") in waiting
+        assert str(tmp_path / "second") not in _docker_calls(tmp_path)
+    finally:
+        (tmp_path / "go").touch()
+        for run in filter(None, (first, second)):
+            run.communicate(timeout=60)
+    assert second.returncode == 0
+    assert str(tmp_path / "second") in _docker_calls(tmp_path)
 
 
 def test_the_burst_check_ends_when_its_run_fails(

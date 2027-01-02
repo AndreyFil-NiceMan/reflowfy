@@ -72,6 +72,26 @@ log_warning() { echo -e "${YELLOW}[WARNING]${NC} $1"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
 
 # ------------------------------------------------------------------------------
+# One stack per machine
+# ------------------------------------------------------------------------------
+# The container names and the ports are fixed, so every checkout on this machine (worktrees,
+# other clones) shares one stack. A second run waits for the first instead of replacing its
+# containers while its tests go on. Call it before arming any trap that cleans up.
+# E2E_LOCK_HELD=1: the caller holds the lock for a series of commands (upgrade_check.py).
+E2E_LOCK="$HOME/.cache/reflowfy/e2e.lock"
+
+acquire_e2e_lock() {
+    [ "${E2E_LOCK_HELD:-}" = 1 ] && return 0
+    mkdir -p "$(dirname "$E2E_LOCK")"
+    exec 200>>"$E2E_LOCK" # >>: the line in it is the holder's
+    if ! flock -n 200; then
+        log_info "The e2e stack is in use; waiting for: $(cat "$E2E_LOCK")"
+        flock 200
+    fi
+    echo "$(basename "$0"), process $$, in $PROJECT_ROOT, since $(date '+%F %T')" > "$E2E_LOCK"
+}
+
+# ------------------------------------------------------------------------------
 # Step timing
 #
 #   timer_start "build wheel"   # ends the step in progress, if any, and starts one

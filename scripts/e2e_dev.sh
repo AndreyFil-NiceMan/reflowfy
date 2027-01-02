@@ -29,8 +29,9 @@
 # `scripts/feature_gate.py run e2e` uses the full run; run it
 # once before calling a feature done. Not supported here: E2E_COVERAGE_DIR.
 #
-# Shares e2e_workspace/, the container names and the lock with the full run: only
-# one of the two can be up at a time, and the full run replaces this stack.
+# Shares e2e_workspace/, the container names and the lock with the full run, in every
+# checkout on the machine: one command runs at a time, the next waits for it, and the
+# full run replaces this stack.
 #
 # E2E_TIMINGS_FILE=<path> appends per-step timings (see scripts/e2e_lib.sh).
 # E2E_PYTHON_IMAGE / E2E_UV_IMAGE: as for the full run.
@@ -109,15 +110,6 @@ app_compose() {
 
 infra_compose() {
     (cd "$WORKSPACE" && docker compose -f docker-compose.e2e-infra.yml -f "$DEV_INFRA_COMPOSE" "$@")
-}
-
-acquire_lock() {
-    # Same lock as run_e2e_tests.sh: both use e2e_workspace/ and the same containers.
-    exec 200>"$PROJECT_ROOT/.e2e_workspace.lock"
-    if ! flock -n 200; then
-        log_error "Another E2E run holds .e2e_workspace.lock (run_e2e_tests.sh or e2e_dev.sh)."
-        exit 1
-    fi
 }
 
 # The host side imports reflowfy from this checkout, not from a wheel a full run
@@ -577,7 +569,7 @@ COMMAND=${1:-}
 
 case $COMMAND in
     up | test | reset | reload | down)
-        acquire_lock
+        acquire_e2e_lock
         trap 'timer_report "e2e_dev $COMMAND"' EXIT
         ;;
 esac
