@@ -16,8 +16,10 @@ unit = [
 e2e = [
     "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_body_is_what_each_record_sends",
     "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_equal_requests_are_sent_for_every_record",
+    "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_several_requests_for_one_record",
     "tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_query_parameters_of_the_record_stay_out_of_its_body",
 ]
+e2e_exempt = {"reflowfy/destinations/api.py:84-84" = "how the default shows in a signature, asked by no service; unit-tested (test_api_destination.py::TestPerRecord::test_one_built_once_serves_a_job_and_each_record)", "reflowfy/destinations/api.py:343-343" = "a typing mistake in an author's call, refused as Python does; unit-tested (test_api_destination.py::TestPerRecord::test_the_removed_parameter_fails_the_job_whatever_on_error_says)", "reflowfy/destinations/api.py:362-362" = "two options that exclude each other; unit-tested (test_api_destination.py::TestPerRecord::test_body_with_body_field_rejected)", "reflowfy/destinations/api.py:398-398" = "asked twice for the copy; unit-tested (test_api_destination.py::TestPerRecord::test_one_built_once_serves_a_job_and_each_record)", "reflowfy/destinations/api.py:414-414" = "the same refusal as body_field=, which the e2e test makes; unit-tested (test_api_destination.py::TestPerRecord::test_what_needs_a_record_is_refused_for_the_whole_job)", "reflowfy/destinations/api.py:652-652" = "check_messages is asked by a dry run only (reflowfy test --dry-run), not by a service; unit-tested (test_check_messages.py)", "reflowfy/core/record_steps.py:319-319" = "the async form of a path the e2e test takes sync; unit-tested (test_api_destination.py::TestPerRecord::test_the_removed_parameter_fails_the_job_whatever_on_error_says)"}
 [cover.observability]
 none = "the same requests, errors and job stats as per_record=True had; the route step already reports the destinations"
 
@@ -47,7 +49,8 @@ what = "Duplicate protection: another part of the same records is new work, the 
 crosses = "nothing"
 source = ["reflowfy/destinations/api.py", "reflowfy/execution/content_dedup.py", "reflowfy/worker/record_claims.py"]
 unit = ["tests/unit/test_record_dedup_worker.py::test_of_equal_records_the_one_that_must_arrive_is_sent", "tests/unit/test_api_destination.py::TestPerRecord::test_records_sent_before_the_upgrade_keep_their_identity"]
-e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_what_is_sent_counts_for_duplicates"]
+e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_what_is_sent_counts_for_duplicates",
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_hook_that_drops_what_was_not_a_duplicate"]
 [cover.observability]
 none = "duplicate protection already counts and logs the records it drops"
 

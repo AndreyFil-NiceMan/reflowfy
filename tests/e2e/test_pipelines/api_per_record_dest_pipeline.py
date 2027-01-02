@@ -132,7 +132,7 @@ def copies(record: Record, runtime_params: ApiPerRecordParams) -> Any:
 
     name = request(record["name"])
     if record["id"] == 10:
-        return [name, request({"also": 10})]
+        return [name, request({"also": 10}), console_destination()]
     audit = request({"audit": record["id"]})
     return fan_out(name, audit, optional=[audit])
 
