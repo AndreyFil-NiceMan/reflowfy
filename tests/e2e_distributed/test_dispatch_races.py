@@ -18,7 +18,7 @@ import httpx
 import pytest
 from sqlalchemy import Engine, create_engine, text
 
-from tests.e2e.manager_database import bucket_writes
+from tests.e2e.manager_database import noted_bucket_writes
 from tests.e2e_distributed.helpers import Manager, Sink, assert_exactly_once
 
 DATABASE_URL = os.getenv("E2E_DIST_DATABASE_URL", "")
@@ -146,22 +146,15 @@ def test_a_fast_rate_takes_its_tokens_in_groups(
     manager: Manager, sink: Sink, channel: str, params: Params, engine: Engine
 ) -> None:
     """300 jobs at 1000/s, more than one loop sends: tokens are taken for several jobs at
-    once. It was one transaction on the bucket's row for every job. Other tests' runs
-    write their buckets too, so one try of three has to show it. A transaction a job never
-    does: Postgres may hold back a session's last second of counts, about 100 of the 300."""
-    jobs, written = 300, []
-    for attempt in range(3):
-        before = bucket_writes(engine)
+    once. It was one transaction on the bucket's row for every job."""
+    jobs = 300
+    with noted_bucket_writes(engine) as writes:
         execution = manager.run("dist_abstract", params(total=jobs, per_job=1), rate_limit=60000)
         stats = manager.wait(execution)
-        assert (stats["state"], stats["jobs_completed"]) == ("completed", jobs), stats
-        time.sleep(1.5)
-        written.append(bucket_writes(engine) - before)
-        if attempt == 0:
-            assert_exactly_once(sink, channel, range(1, jobs + 1))
-        if 1 <= written[-1] <= 100:
-            return
-    raise AssertionError(f"{written} updates of the buckets for {jobs} jobs a run")
+        written = writes(execution)
+    assert (stats["state"], stats["jobs_completed"]) == ("completed", jobs), stats
+    assert_exactly_once(sink, channel, range(1, jobs + 1))
+    assert 1 <= written <= 100, f"{written} updates of the bucket for {jobs} jobs"
 
 
 def test_grouped_tokens_keep_the_job_rate(

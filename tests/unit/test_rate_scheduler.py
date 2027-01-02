@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from reflowfy.execution.record_rate import JobPacer
 from reflowfy.reflow_manager import rate_scheduler as service
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
 from reflowfy.reflow_manager.rate_scheduler import RateScheduler, RequestBudget
+from reflowfy.store import rate_budget
 from reflowfy.store.models import Base, Execution, Job, RateLimitState
 from reflowfy.store.rate_budget import reserve, redeem, version
 from reflowfy.store.token_bucket import Grant, record_bucket_key
@@ -79,7 +81,10 @@ def test_only_the_current_unexpired_marker_can_be_spent():
     assert not redeem(expired, expired, epoch)
 
 
-async def test_claim_consumes_reservation_even_if_the_message_is_replayed(sessions):
+async def test_claim_consumes_reservation_even_if_the_message_is_replayed(sessions, monkeypatch):
+    # The reservation lives for a second, and the claim opens a database first: on a busy
+    # machine that took longer.
+    monkeypatch.setattr(rate_budget, "time", SimpleNamespace(time=lambda: 1_767_225_600.0))
     with sessions() as db:
         db_url = str(db.bind.url).replace("sqlite:", "sqlite+aiosqlite:")
         marker = RateScheduler.allocate(db, "e", ["a"], 3)["a"]
@@ -209,6 +214,8 @@ async def test_fifo_refills_release_connections_and_check_ownership_again(sessio
         return budget
 
     monkeypatch.setattr(scheduler, "_take", take_then_lose_the_job)
+    # When the next token is due is another test's: a slow machine was past it by then.
+    monkeypatch.setattr(service.Budget, "delay", lambda budget, want, depth: 0.01)
     with pytest.raises(HTTPException) as exc:
         await scheduler.refill(request_for(want=1))
     assert exc.value.status_code == 409 and granted == [0, None]
