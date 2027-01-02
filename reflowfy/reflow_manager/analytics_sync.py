@@ -505,8 +505,9 @@ class AnalyticsSync(PeriodicTask):
         """Refuse an address seen to be split. Only what was seen counts: a look that could
         not finish stops nothing, and ends a refusal only once none has finished for
         ``UNFINISHED_LOOK_SECONDS``: a look that can never finish must not hold the history
-        back until the purge drops it. ClickHouse being down is not such a time. One that finishes ends it with more connections than the first had,
-        as a miss would spread more rows."""
+        back until the purge drops it. ClickHouse being down is not such a time. One that
+        finishes ends it with more connections than the first had, as a miss would spread
+        more rows."""
         connections = one_shard.CONNECTIONS_TO_CLEAR if self._split else one_shard.CONNECTIONS
         unfinished_since, self._unfinished_since = self._unfinished_since, None
         found = one_shard.look(self._connected(), self.settings, connections)  # may not connect
