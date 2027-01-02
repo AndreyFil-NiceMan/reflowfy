@@ -27,7 +27,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from reflowfy.core.async_utils import for_each_concurrently
+from reflowfy.core.async_utils import for_each_concurrently, wait_at_most
 from reflowfy.core.http_errors import (
     describe_response,
     is_permanent,
@@ -170,7 +170,9 @@ async def _answered(
     answers: List[httpx.Response] = []
     token = _answers.set(answers)
     try:
-        return await asyncio.wait_for(call, deadline), None
+        if deadline is None:
+            return await call, None
+        return await wait_at_most(lambda: call, deadline), None
     except Exception as e:
         if answers:
             return answers[-1], e

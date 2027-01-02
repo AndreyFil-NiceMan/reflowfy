@@ -85,7 +85,7 @@ async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
             raise
 
     try:
-        return await _wait_for(call, timeout)
+        return await wait_at_most(call, timeout)
     except asyncio.TimeoutError as exc:
         if exc in own:
             raise
@@ -98,7 +98,7 @@ async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
 _WAIT_FOR_DROPS_A_STOP = sys.version_info < (3, 12)
 
 
-async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
+async def wait_at_most(make: Callable[[], Awaitable[T]], timeout: float) -> T:
     """``asyncio.wait_for(make(), timeout)``, but that a stop is never dropped (see above),
     and that the time of pipelines ``reflowfy test`` follows from this job's depth meanwhile
     is not counted (one blocks the loop, so a sibling record waits on it too): a child never
