@@ -935,12 +935,12 @@ def address_split(db: Session) -> bool:
     return found == HistorySplit.__name__
 
 
-def not_copied(db: Session) -> ColumnElement[bool]:
-    """The runs history does not hold as they are now: open ones, and ended ones past the
-    executions stream's watermark."""
+def not_copied(mark: Optional[Key]) -> ColumnElement[bool]:
+    """The runs history does not hold as they are now: open ones, and ended ones past
+    ``mark``, the executions stream's watermark."""
     return or_(
         Execution.state.in_(ExecutionState.ACTIVE),
-        _ASKED[EXECUTIONS].past(watermarks(db)[EXECUTIONS]),
+        _ASKED[EXECUTIONS].past(mark),
     )
 
 

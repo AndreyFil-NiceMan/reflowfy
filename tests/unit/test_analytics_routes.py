@@ -1,13 +1,13 @@
 """The manager's ``/analytics/*`` routes on SQLite and a scripted ClickHouse: off, the
 range, the live + history merge, paging, and what needs telemetry."""
 
-import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional
+from itertools import count
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -99,9 +99,12 @@ class FakeQueries:
         self.jobs: List[Dict[str, Any]] = []
         self.attempts: List[Dict[str, Any]] = []
         self.down = False
+        #: Called before each answer: what happens while a request is under way.
+        self.meanwhile: Callable[[], None] = lambda: None
 
     def _check(self, *call: Any) -> None:
         self.asked.append(call)
+        self.meanwhile()
         if self.down:
             raise HistoryUnavailable("ClickHouse did not answer (ConnectionError)")
 
@@ -151,6 +154,7 @@ class FakeQueries:
         limit: int,
         now: datetime,
         idle: Dict[str, int],
+        without: Any = (),
     ) -> List[Dict[str, Any]]:
         self._check("executions", filters, order, position, limit)
 
@@ -158,14 +162,22 @@ class FakeQueries:
             found = HISTORY_VALUES[order.sort](r)
             return found - idle.get(r["execution_id"], 0) if order.sort == "duration" else found
 
-        rows = [((value(r), r["execution_id"]), r) for r in self.history]
+        rows = [((value(r), r["execution_id"]), r) for r in self._held(window, without)]
         rows.sort(key=lambda row: row[0], reverse=order.descending)
         if position is not None:
             rows = [r for r in rows if (r[0] < position) == order.descending and r[0] != position]
         return [row for _, row in rows[:limit]]
 
-    def run_groups(self, window: Any, filters: RunFilters, ids: Any = None) -> List[RunGroup]:
-        self._check("run_groups", filters, ids)
+    def _held(self, window: Any, without: Any) -> List[Dict[str, Any]]:
+        return [
+            r
+            for r in self.history
+            if window.start <= datetime.fromisoformat(r["created_at"]) < window.end
+            and r["execution_id"] not in without
+        ]
+
+    def run_groups(self, window: Any, filters: RunFilters, without: Any = ()) -> List[RunGroup]:
+        self._check("run_groups", filters, without)
         return [
             RunGroup(
                 r["pipeline_name"],
@@ -175,8 +187,7 @@ class FakeQueries:
                 r["state"] == "completed" and r["total_jobs"] == 0,
                 1,
             )
-            for r in self.history
-            if ids is None or r["execution_id"] in ids
+            for r in self._held(window, without)
         ]
 
     def execution(self, execution_id: str) -> Optional[Dict[str, Any]]:
@@ -250,6 +261,10 @@ def history_job(job_id: str, completed: datetime) -> Dict[str, Any]:
 
 @pytest.fixture
 def factory() -> "sessionmaker[Session]":
+    return new_database()
+
+
+def new_database() -> "sessionmaker[Session]":
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
@@ -593,7 +608,7 @@ class TestExecutions:
         assert all(len(r["idle_periods"]) == 1 for r in rows)
 
     def test_a_run_reopened_since_its_copy_is_not_listed_by_its_old_state(
-        self, client: TestClient, queries: FakeQueries, db: Session, caplog: Any
+        self, client: TestClient, queries: FakeQueries, db: Session
     ) -> None:
         """Asked for failed runs: Postgres has the run running again, so it does not pass
         the filter there, and history's copy of its failed end is not the run any more."""
@@ -604,13 +619,10 @@ class TestExecutions:
             history_row("again", ago(minutes=9), state="failed"),
             history_row("ended", ago(minutes=30), state="failed"),
         ]
-        with caplog.at_level(logging.DEBUG, logger=analytics_routes.__name__):
-            rows = client.get("/analytics/executions", params={"state": "failed"}).json()
+        rows = client.get("/analytics/executions", params={"state": "failed"}).json()
         assert [(r["execution_id"], r["source"]) for r in rows["executions"]] == [
             ("ended", "history")
         ]
-        (hidden,) = [r for r in caplog.records if r.event == "analytics_stale_rows_hidden"]
-        assert hidden.runs == 1
         # A copy that is left out leaves no gap: the page goes on to the next run.
         page = client.get("/analytics/executions", params={"state": "failed", "limit": 1}).json()
         assert [r["execution_id"] for r in page["executions"]] == ["ended"]
@@ -688,6 +700,7 @@ class TestExecutions:
         self, client: TestClient, queries: FakeQueries, db: Session
     ) -> None:
         base = ago(minutes=1)
+        copied_until(db, ago())
         add_execution(db, "live", "running", base + timedelta(microseconds=700))
         queries.history = [history_row("zz-copied", base)]
         first = client.get("/analytics/executions", params={"limit": 1}).json()
@@ -756,6 +769,7 @@ class TestExecutions:
     def test_pages_follow_the_cursor_across_both_stores(
         self, client: TestClient, queries: FakeQueries, db: Session
     ) -> None:
+        copied_until(db, ago())
         add_execution(db, "l1", "running", ago(minutes=1))
         add_execution(db, "l2", "running", ago(minutes=3))
         queries.history = [history_row("h1", ago(minutes=2)), history_row("h2", ago(minutes=4))]
@@ -798,6 +812,7 @@ class TestExecutions:
     ) -> None:
         """Each run once, in one order over all pages, whichever store has it. Open runs
         last until the first page was read; equal values go by id."""
+        copied_until(db, ago())
         add_execution(db, "l1", "running", ago(minutes=1), pipeline_name="a", records_out=9)
         add_execution(db, "l2", "running", ago(minutes=3), pipeline_name="z")
         db.query(Execution).filter_by(execution_id="l2").update({"total_jobs": 4})
@@ -894,6 +909,158 @@ class TestExecutions:
     def test_a_cursor_no_answer_gave_is_a_422(self, client: TestClient) -> None:
         response = client.get("/analytics/executions", params={"cursor": "%%%"})
         assert response.status_code == 422
+
+
+def ended_and_copied(db: Session, history: List[Dict[str, Any]]) -> None:
+    """The open run ends, and the sync copies it and moves its watermark."""
+    db.query(Execution).filter_by(execution_id="moves").update(
+        {"state": "failed", "completed_at": ago(minutes=1).replace(tzinfo=None)}
+    )
+    db.query(AnalyticsSyncState).update({"watermark_ts": ago(minutes=1).replace(tzinfo=None)})
+    history[:] = [r for r in history if r["execution_id"] != "moves"]
+    history.append(history_row("moves", ago(minutes=30), state="failed"))
+
+
+def retried(db: Session, history: List[Dict[str, Any]]) -> None:
+    """A copied run is opened again: its copy stays as it is."""
+    period = idle_period(ago(minutes=29, seconds=55).replace(tzinfo=None), ago())
+    db.query(Execution).filter_by(execution_id="moves").update(
+        {"state": "running", "completed_at": None, "idle_periods": [period]}
+    )
+
+
+def retried_ended_and_copied(db: Session, history: List[Dict[str, Any]]) -> None:
+    retried(db, history)
+    ended_and_copied(db, history)
+
+
+class TestRunsThatMoveDuringARequest:
+    """Postgres and ClickHouse are read one after the other, and a run that ends, is copied or is
+    retried between two reads was in the answer twice or not at all."""
+
+    @pytest.mark.parametrize("sort", ["created_at", "duration", "counts"])
+    @pytest.mark.parametrize(
+        "state, copy, change",
+        [
+            ("running", False, ended_and_copied),
+            ("running", True, ended_and_copied),  # reopened before: history has its first end
+            ("failed", True, retried),
+            ("failed", True, retried_ended_and_copied),
+        ],
+    )
+    def test_each_run_is_in_the_answer_once_whenever_it_moves(
+        self, state: str, copy: bool, change: Any, sort: str
+    ) -> None:
+        """The change at every place a request can be: before its first statement, its second..."""
+        for place in count():
+            sessions, queries = new_database(), FakeQueries()
+            with sessions() as db:
+                copied_until(db, ago(minutes=10))
+                add_execution(db, "moves", state, ago(minutes=30))
+                add_execution(db, "open", "running", ago(minutes=5))
+                add_execution(db, "ended", "failed", ago(minutes=40))
+            queries.history = [history_row(r, ago(minutes=40)) for r in ("ended", "purged")]
+            if copy:
+                queries.history.append(history_row("moves", ago(minutes=30), state="failed"))
+            places = count()
+            changed = False
+
+            def meanwhile(*_: Any) -> None:
+                nonlocal changed
+                if not changed and next(places) == place:
+                    changed = True
+                    with sessions() as other:
+                        change(other, queries.history)
+                        other.commit()
+
+            def override_db() -> Iterator[Session]:
+                with sessions() as session:
+                    yield session
+
+            queries.meanwhile = meanwhile
+            event.listen(sessions.kw["bind"], "before_cursor_execute", meanwhile)
+            overrides = app_module.app.dependency_overrides
+            overrides.update(
+                {
+                    get_db: override_db,
+                    get_settings: lambda: settings(retention_days=30),
+                    get_queries: lambda: queries,
+                }
+            )
+            try:
+                client = TestClient(app_module.app)
+                if sort == "counts":
+                    found = client.get("/analytics/executions/counts").json()
+                    assert found["total"] == sum(found["states"].values()) == 4, place
+                else:
+                    rows = client.get(f"/analytics/executions?sort={sort}").json()["executions"]
+                    listed = sorted(r["execution_id"] for r in rows)
+                    assert listed == ["ended", "moves", "open", "purged"], place
+                    # The end it is listed with is not one it lay ended after.
+                    (moves,) = [r for r in rows if r["execution_id"] == "moves"]
+                    ends = [p["ended_at"] for p in moves["idle_periods"]]
+                    assert moves["completed_at"] is None or moves["completed_at"] not in ends, place
+            finally:
+                overrides.clear()
+            if not changed:
+                break
+        assert place > 2
+
+    def test_a_run_that_ended_just_behind_the_watermark_is_not_missing(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        """Its end was committed after a later one was copied: the sync's next round takes it, and
+        until then it was in neither store's part. Once copied it is still there once."""
+        copied_until(db, ago(minutes=10))
+        add_execution(db, "late", "completed", ago(minutes=20), ago(minutes=10, seconds=20))
+        for _ in range(2):
+            rows = client.get("/analytics/executions").json()["executions"]
+            assert [(r["execution_id"], r["source"]) for r in rows] == [("late", "history")]
+            assert client.get("/analytics/executions/counts").json()["total"] == 1
+            queries.history = [history_row("late", ago(minutes=20))]
+
+    def test_the_last_run_copied_is_listed_after_its_purge(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        """No run ended since, so the watermark is still at its end."""
+        copied_until(db, ago(hours=2) + timedelta(seconds=5), "last")
+        queries.history = [history_row("last", ago(hours=2))]
+        rows = client.get("/analytics/executions").json()["executions"]
+        assert [r["execution_id"] for r in rows] == ["last"]
+        assert client.get("/analytics/executions/counts").json()["total"] == 1
+
+    def test_the_first_copy_ever_during_a_request_adds_no_run(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        add_execution(db, "done", "completed", ago(minutes=3))
+        queries.history = [history_row("before", ago(hours=3))]  # of a database before this one
+
+        def first_copy() -> None:
+            queries.history = [queries.history[0], history_row("done", ago(minutes=3))]
+
+        queries.meanwhile = first_copy
+        rows = client.get("/analytics/executions").json()["executions"]
+        assert [r["execution_id"] for r in rows] == ["done", "before"]
+        assert client.get("/analytics/executions/counts").json()["total"] == 2
+
+    def test_many_open_runs_are_named_in_parts_and_counted_once(
+        self, client: TestClient, queries: FakeQueries, db: Session, monkeypatch: Any
+    ) -> None:
+        """A statement names few ids, and no run is in two parts: two runs here share a moment."""
+        monkeypatch.setattr(analytics_routes, "IDS_ASKED", 2)
+        copied_until(db, ago(minutes=1))
+        for n, minutes in enumerate((9, 8, 7, 7, 7, 5, 4)):
+            add_execution(db, f"open{n}", "running", ago(minutes=minutes))
+            queries.history.append(history_row(f"open{n}", ago(minutes=minutes), state="failed"))
+        queries.history += [history_row(f"h{n}", ago(minutes=n)) for n in range(3, 11)]
+        rows = client.get("/analytics/executions").json()["executions"]
+        assert len(rows) == len({r["execution_id"] for r in rows}) == 15
+        assert sum(r["state"] == "running" for r in rows) == 7
+        assert len([c for c in queries.asked if c[0] == "executions"]) > 2
+        assert client.get("/analytics/executions/counts").json()["states"] == {
+            "running": 7,
+            "completed": 8,
+        }
 
 
 class TestOneRun:

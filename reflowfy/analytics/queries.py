@@ -706,13 +706,20 @@ LIMIT 100""",
         limit: int,
         now: datetime,
         idle: Mapping[str, int],
+        without: Sequence[str] = (),
     ) -> List[Dict[str, Any]]:
-        """Finished runs created in the range, in ``order``, after ``position`` when given;
-        ``limit`` rows at most. A run that ended after ``now`` lasted until then, and one of
-        ``idle`` took as many milliseconds less: this table does not say when it lay ended."""
+        """Finished runs created in the range, in ``order``, after ``position`` when given and
+        ``without`` these ids; ``limit`` rows at most. A run that ended after ``now`` lasted
+        until then, and one of ``idle`` took as many milliseconds less: this table does not say
+        when it lay ended."""
         value, kind = RUN_SORTS[order.sort]
         past, way = ("<", "DESC") if order.descending else (">", "ASC")
-        params = {**window.params(), **_run_params(filters), "limit": limit}
+        params = {
+            **window.params(),
+            **_run_params(filters),
+            "without": list(without),
+            "limit": limit,
+        }
         if order.sort == "duration":
             params.update(now=at(now), idle_ids=list(idle), idle_ms=list(idle.values()))
         after = ""
@@ -728,6 +735,7 @@ LIMIT 100""",
             f"""SELECT {RUN_COLUMNS}
 FROM {{db}}.executions FINAL
 WHERE {_IN_RANGE}
+  AND NOT has({{without:Array(String)}}, execution_id)
   AND (empty({{pipelines:Array(String)}}) OR has({{pipelines:Array(String)}}, pipeline_name))
   AND (empty({{states:Array(String)}}) OR has({{states:Array(String)}}, state))
   AND (empty({{triggers:Array(String)}}) OR has({{triggers:Array(String)}}, triggered_by))
@@ -742,21 +750,18 @@ LIMIT {{limit:UInt32}}""",
         return [history_execution(r) for r in rows]
 
     def run_groups(
-        self, window: TimeRange, filters: RunFilters, ids: Optional[Sequence[str]] = None
+        self, window: TimeRange, filters: RunFilters, without: Sequence[str] = ()
     ) -> List[RunGroup]:
-        """The finished runs of the range that pass the filters on id and time (of these
-        ``ids`` when given), counted by everything else a list is filtered by."""
-        params = {**window.params(), **_run_params(filters)}
-        among = ""
-        if ids is not None:
-            params["ids"] = list(ids)
-            among = "\n  AND has({ids:Array(String)}, execution_id)"
+        """The finished runs of the range that pass the filters on id and time, ``without``
+        these ids, counted by everything else a list is filtered by."""
+        params = {**window.params(), **_run_params(filters), "without": list(without)}
         rows = self.rows(
             "execution_counts",
             f"""SELECT pipeline_name, state, triggered_by, {_WITH_FAILED} AS failed,
        {_WITHOUT_JOBS} AS none, count() AS runs
 FROM {{db}}.executions FINAL
-WHERE {_IN_RANGE}{among}
+WHERE {_IN_RANGE}
+  AND NOT has({{without:Array(String)}}, execution_id)
 GROUP BY pipeline_name, state, triggered_by, failed, none""",
             params,
         )
