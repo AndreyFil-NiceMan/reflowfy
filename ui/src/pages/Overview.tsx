@@ -9,12 +9,14 @@ import type { Execution } from '../api/types'
 import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton } from '../components/bits'
+import { DayNotRead } from '../components/DayNotRead'
 import { JobsFinished } from '../components/JobsFinished'
 import { RunPanel } from '../components/RunPanel'
 import { RunTimeline } from '../components/RunTimeline'
 import { TimeRangeBar, rangeText, useTimeRange } from '../components/TimeRangeBar'
 import { dayClock, fewNames, num } from '../lib/format'
-import { isIn, type Window } from '../lib/timeline'
+import { RANGE_HOURS, type RangeKey } from '../lib/range'
+import { HOUR, isIn, type Window } from '../lib/timeline'
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { buttonVariants } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -26,7 +28,7 @@ export function Overview() {
   const time = useTimeRange(useReach())
   const { now } = time
   const read = useRuns(time.window, now)
-  const { counted, counting } = useCounted(time.window, time.following, now)
+  const counted = useCounted(time.window, time.following, read.runs, now)
   const [opened, setOpened] = useState<Execution | null>(null)
   const [look, setLook] = useState<string[] | null>(null)
   useStatsOf(read.runs.filter((e) => isIn(e, time.window, now)))
@@ -53,11 +55,10 @@ export function Overview() {
         <h1>Overview</h1>
         <TimeRangeBar time={time} history={history} />
       </div>
-      <JobsFinished runs={read.runs} since={read.since} counted={counted} counting={counting} time={time} />
+      <JobsFinished counted={counted} time={time} />
       <RunTimeline
         runs={read.runs}
         counted={counted}
-        counting={counting}
         note={note}
         pipelines={pipelines}
         schedules={schedules}
@@ -73,26 +74,28 @@ export function Overview() {
 }
 
 function Errors({ window: view, following, label, runs, now, onLook }: { window: Window; following: boolean; label: string; runs: Execution[]; now: number; onLook: (pipelines: string[] | null) => void }) {
-  const { rows, loading, error, data } = useErrorsIn(view, following, runs, now)
+  const { data: rows, counting, error } = useErrorsIn(view, following, runs, now)
+  const back = now - view[0]
+  const range = (Object.keys(RANGE_HOURS) as RangeKey[]).find((r) => back <= RANGE_HOURS[r] * HOUR) ?? '30d'
   return (
     <Card render={<section />} aria-labelledby="h-errors" data-guide="errors">
       <CardHeader>
         <CardTitle><h2 id="h-errors">Errors</h2></CardTitle>
         <CardDescription className="num">{label.toLowerCase()}, all pipelines</CardDescription>
         <CardAction>
-          <Link to="/errors" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+          <Link to={range === '24h' ? '/errors' : `/errors?range=${range}`} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
             All errors <ArrowRight aria-hidden="true" />
           </Link>
         </CardAction>
       </CardHeader>
-      {error ? (
-        <Empty title="The errors could not be read">{error}</Empty>
-      ) : loading && !data ? (
-        <Skeleton rows={3} />
+      {rows && <DayNotRead what="The errors" error={error} again />}
+      {/* That none failed is said of this range only, not of the one before. */}
+      {!rows || (counting && rows.length === 0) ? (
+        error ? <Empty title="The errors could not be read">{error}</Empty> : <Skeleton rows={3} />
       ) : rows.length === 0 ? (
         <p className="empty">No job failed in this range.</p>
       ) : (
-        <div className="errors-wrap" onPointerLeave={() => onLook(null)}>
+        <div className="errors-wrap" aria-busy={counting} onPointerLeave={() => onLook(null)}>
           <Table>
             <TableHeader>
               <TableRow>

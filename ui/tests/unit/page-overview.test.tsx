@@ -369,20 +369,14 @@ describe('Overview live', () => {
     await waitFor(() => expect(asked()).toBe(before + 2))
   })
 
-  it('compares with as long before by the runs it has, where the manager cannot count them', async () => {
+  it('has no number of its own where the manager cannot count the jobs, and says why', async () => {
     const api = fakeApi()
-    api.db.executions = [
-      execution({ execution_id: 'a', state: 'completed', created_at: ago(60), completed_at: ago(50), jobs_completed: 12, total_jobs: 12 }),
-      execution({ execution_id: 'b', state: 'failed', created_at: ago(500), completed_at: ago(490), jobs_completed: 5, jobs_failed: 5, total_jobs: 10 }),
-    ]
-    const { user } = await renderAt('/')
+    api.db.timeline = null
+    await renderAt('/')
     await onSource('live')
-    await waitFor(() => expect(jobs()).toHaveTextContent('20% more than the 6 hours before'))
-    expect(jobs()).toHaveTextContent('100%was 50%Failed0was 5')
-    // The 24 hours before the last 24 are purged: nothing honest to compare with.
-    await user.click(range())
-    await user.click(button('Last 24 hours'))
-    expect(jobs()).not.toHaveTextContent('before')
+    await waitFor(() => expect(jobs()).toHaveTextContent('The jobs of this range could not be read: Not Found'))
+    expect(jobs()).toHaveTextContent('Finished—Succeeded—Failed—Records out—')
+    expect(row('orders_sync').querySelector('.rt-end')).toHaveTextContent(/^$/)
   })
 
   it('reads every page of a busy window, and what it moves back to', async () => {

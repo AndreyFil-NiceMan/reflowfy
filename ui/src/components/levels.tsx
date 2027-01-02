@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { ChevronDown, Database, ExternalLink, History } from 'lucide-react'
 import type { DataLevel } from '../api/store'
 import { useMaxRangeDays, useStore } from '../api/store'
-import { useLevel } from '../api/level'
+import { useLevel, useLevelKnown } from '../api/level'
 import { DEMO_KIBANA_URL, kibanaLogsUrl, logQuery, type LogFilter } from '../lib/kibana'
 import { RANGE_HOURS, rangeAllowed, tooFarBack, type RangeKey } from '../lib/range'
 import { useNow } from './bits'
@@ -18,10 +18,7 @@ export const LEVEL_LABEL: Record<DataLevel, string> = {
   telemetry: 'History + telemetry',
 }
 
-export { useLevel }
-
-/** Whether the API has said which level it is: until then "off" would be a guess. */
-export const useLevelKnown = () => useStore((s) => s.source !== 'live' || s.history_asked)
+export { useLevel, useLevelKnown }
 
 /** "synced 4 s ago": finished data comes from ClickHouse, a few seconds behind Postgres. */
 export function SyncedAgo() {

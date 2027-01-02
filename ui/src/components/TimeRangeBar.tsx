@@ -17,6 +17,7 @@ import {
   type Range,
   type Window,
 } from '../lib/timeline'
+import { useLevelKnown } from '../api/level'
 import { useAddressParams } from '../lib/addressParams'
 import { tooFarBack } from '../lib/range'
 import { useNow } from './bits'
@@ -170,7 +171,8 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
   const [to, setTo] = useState(() => clock(time.window[1]))
   const [error, setError] = useState<string | null>(null)
   const reach = Math.round(time.reach / DAY)
-  const kept = history ? `History is kept for ${plural(reach, 'day')}.` : 'The last 24 hours can be shown. More needs ClickHouse history.'
+  const known = useLevelKnown()
+  const kept = !known ? 'How far back the history goes is still being read.' : history ? `History is kept for ${plural(reach, 'day')}.` : 'The last 24 hours can be shown. More needs ClickHouse history.'
   const first = days.from
   const last = days.to ?? days.from
   const apply = (e: FormEvent) => {

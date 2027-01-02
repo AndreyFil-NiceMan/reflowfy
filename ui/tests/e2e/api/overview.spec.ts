@@ -234,24 +234,45 @@ test.describe('jobs finished', () => {
     await expect.poll(() => api.sent('GET', /^\/stats\/timeline$/).at(-1)!.query.step).toBe('300')
   })
 
-  test('are of the runs in hand where the manager cannot count them, and say how', async ({ page, api, server }) => {
-    api.db.executions = [
-      // 60 minutes in the range of its 120.
-      run('edge', 420, 300, { jobs_completed: 30, jobs_failed: 10, total_jobs: 40, state: 'failed', records_out: 4000 }),
-      run('whole', 180, 120, { jobs_completed: 20, total_jobs: 20, records_out: 5 }),
-      run('at-once', 59, 59, { jobs_completed: 3, total_jobs: 3, records_out: 0 }),
-      run('before', 700, 690, { jobs_completed: 21, total_jobs: 21 }),
-    ]
+  test('are no number until the server has counted, whatever runs are in hand', async ({ page, api, server }) => {
+    api.db.executions = [run('a', 180, 120, { jobs_completed: 7, jobs_failed: 3, state: 'failed' })]
+    api.db.timeline = counted({ total: counts(1000, 880), pipelines: [{ pipeline: 'orders_sync', ...counts(1000, 880) }] })
+    const release = server.hold('GET', /^\/stats\/timeline$/)
     await open(page, '/', server)
-    await expect(figure(page, 'Finished')).toHaveText('Finished435% more than the 6 hours before')
-    await expect(figure(page, 'Succeeded')).toHaveText('Succeeded88.3%was 87.8%')
-    await expect(figure(page, 'Failed')).toHaveText('Failed5was 5')
-    await expect(figure(page, 'Records out')).toHaveText('Records out2,005was 2,100')
-    await jobs(page).locator('.jobs-bar').last().hover()
-    await expect(tip(page)).toContainText('Jobs finished3')
-    await expect(tip(page)).toContainText("A run's jobs are spread evenly over the time it took.")
+    await expect(bar(page, 'a')).toBeVisible()
+    for (const name of ['Finished', 'Succeeded', 'Failed', 'Records out']) await expect(figure(page, name)).toHaveText(name)
+    await expect(row(page, 'orders_sync').locator('.rt-end')).toHaveText('')
+    await expect(jobs(page)).toContainText('counting…')
+    await expect(jobs(page).locator('.jobs-unknown')).toHaveCount(1)
+    release()
+    await expect(figure(page, 'Failed')).toHaveText('Failed880')
+    await expect(row(page, 'orders_sync').locator('.rt-end')).toHaveText('88053.1%')
+    await expect(jobs(page).locator('.jobs-unknown')).toHaveCount(0)
+  })
+
+  test('that could not be counted are said so, and counted again, of past hours too', async ({ page, api, server }) => {
+    const pass = await goOn(page, api)
+    api.db.executions = [run('a', 180, 120)]
+    api.db.timeline = counted({ total: counts(1000, 880) })
+    const count = /^\/stats\/timeline$/
+    let heal = api.fail('GET', count, 502, { detail: 'The manager is unavailable' })
+    await open(page, `/?from=${NOW - 4 * HOUR}&to=${NOW - HOUR}`, server)
+    await expect(jobs(page).getByRole('alert')).toHaveText('The jobs of this range could not be read: The manager is unavailable')
+    await expect(figure(page, 'Finished')).toHaveText('Finished—')
+    heal()
+    await pass(10_500)
+    await expect(figure(page, 'Finished')).toHaveText('Finished1,880')
+    await expect(jobs(page).getByRole('alert')).toHaveCount(0)
+
+    // A count that could not be read again stays, and is said to be the last one.
     await quick(page, 'Last hour')
-    await expect(figure(page, 'Finished')).toHaveText('Finished3')
+    await pass(300)
+    await expect(jobs(page).locator('.jobs-body')).toHaveAttribute('aria-busy', 'false')
+    heal = api.fail('GET', count, 502, { detail: 'The manager is unavailable' })
+    await pass(10_500)
+    await expect(jobs(page).getByRole('alert')).toHaveText('The jobs of this range could not be read again: The manager is unavailable')
+    await expect(figure(page, 'Finished')).toHaveText('Finished1,880')
+    heal()
   })
 
   test('say when they are as many or fewer than before', async ({ page, api, server }) => {
@@ -317,11 +338,47 @@ test.describe('the errors of the range', () => {
     await expect(errors(page).getByLabel('Loading')).toBeVisible()
     release()
     await expect(errors(page)).toContainText('No job failed in this range.')
+    // That is not known of the next range before it is read.
+    const next = server.hold('GET', /^\/stats\/errors$/)
+    await quick(page, 'Last 24 hours')
+    await expect(errors(page).getByLabel('Loading')).toBeVisible()
+    next()
+    await expect(errors(page)).toContainText('No job failed in this range.')
     api.fail('GET', /^\/stats\/errors$/, 502, { detail: 'The manager is unavailable' })
     await quick(page, 'Last hour')
     await expect(errors(page)).toContainText('The errors could not be read')
     await expect(errors(page)).toContainText('The manager is unavailable')
     await expect(errors(page)).not.toContainText('No job failed')
+  })
+
+  test('lead to the shortest range of the Errors page that holds them', async ({ page, api, server }) => {
+    api.db.history = history()
+    const all = errors(page).getByRole('link', { name: 'All errors' })
+    await open(page, '/', server)
+    await expect(all).toHaveAttribute('href', '#/errors')
+    await quick(page, 'Last 7 days')
+    await expect(all).toHaveAttribute('href', '#/errors?range=7d')
+    await quick(page, 'Last 30 days')
+    await all.click()
+    await expect(page).toHaveURL(/#\/errors\?range=30d$/)
+  })
+
+  test('stay, faded, while another range is read, and stay when they cannot be read again', async ({ page, api, server }) => {
+    const pass = await goOn(page, api)
+    api.db.day = { groups }
+    await open(page, '/', server)
+    await expect(errors(page).getByRole('row')).toHaveCount(4)
+    const release = server.hold('GET', /^\/stats\/errors$/)
+    await quick(page, 'Last hour')
+    await expect(errors(page).locator('.errors-wrap')).toHaveAttribute('aria-busy', 'true')
+    await expect(errors(page).getByRole('row')).toHaveCount(4)
+    await pass(300)
+    release()
+    await expect(errors(page).locator('.errors-wrap')).toHaveAttribute('aria-busy', 'false')
+    api.fail('GET', /^\/stats\/errors$/, 502, { detail: 'The manager is unavailable' })
+    await pass(10_500)
+    await expect(errors(page).getByRole('alert')).toHaveText('The errors could not be read again: The manager is unavailable')
+    await expect(errors(page).getByRole('row')).toHaveCount(4)
   })
 
   test('are of the past hours asked about, once', async ({ page, api, server }) => {
@@ -701,11 +758,60 @@ test.describe('with history', () => {
     const picked = { from: new Date(from).toISOString(), to: new Date(to).toISOString() }
     expect(api.sent('GET', /^\/analytics\/errors$/).at(-1)!.query).toEqual(picked)
     expect(api.sent('GET', /^\/analytics\/overview$/).map((c) => c.query)).toContainEqual(picked)
-    // A few hours of them the history does not count: their runs are.
-    const n = api.sent('GET', /^\/analytics\/overview$/).length
-    for (let i = 0; i < 2; i++) await button(page, 'Zoom in').click()
-    await expect(figure(page, 'Finished')).toContainText('Finished10')
-    expect(api.sent('GET', /^\/analytics\/overview$/)).toHaveLength(n)
+  })
+
+  test('counts a few hours of an older day, by the hour, and no runs of its own', async ({ page, api, server }) => {
+    api.db.history = history({ overview: { ...overview, hourly: [{ hour: hour(30), jobs: { completed: 1170, failed: 30 }, records_out: 1 }] } })
+    // Ten jobs of its own, which the page would add up.
+    api.db.purged = [run('p1', 30 * 60, 29 * 60)]
+    const picked = { from: new Date(NOW - 30 * HOUR).toISOString(), to: new Date(NOW - 27 * HOUR).toISOString() }
+    await open(page, `/?from=${NOW - 30 * HOUR}&to=${NOW - 27 * HOUR}`, server)
+    await expect(bar(page, 'p1')).toBeVisible()
+    await expect(figure(page, 'Finished')).toHaveText('Finished1,200same as the 3 hours before')
+    await expect(jobs(page)).toContainText('peak 1,200 per hour')
+    expect(api.sent('GET', /^\/analytics\/overview$/).map((c) => c.query)).toContainEqual(picked)
+    expect(api.sent('GET', /^\/analytics\/errors$/).at(-1)!.query).toEqual(picked)
+    expect(api.sent('GET', /^\/stats\/timeline$/)).toHaveLength(0)
+  })
+
+  test('is waited for before days are shown: neither their number nor another range stands in', async ({ page, api, server }) => {
+    api.db.history = week()
+    api.db.executions = [run('here', 100, 90)]
+    api.db.timeline = counted({ total: counts(5, 0) })
+    const release = server.hold('GET', /^\/analytics\/status$/)
+    await open(page, '/?last=604800000', server)
+    await expect(bar(page, 'here')).toBeVisible()
+    await page.waitForTimeout(600)
+    await expect(range(page)).toHaveText('Last 7 days')
+    await expect(figure(page, 'Finished')).toHaveText('Finished')
+    await range(page).click()
+    await expect(page.getByRole('dialog', { name: 'Time range' })).toContainText('How far back the history goes is still being read.')
+    await page.keyboard.press('Escape')
+    release()
+    await expect(figure(page, 'Finished')).toHaveText('Finished1,200same as the 7 days before')
+    await expect(range(page)).toHaveText('Last 7 days')
+    expect(api.sent('GET', /^\/stats\/timeline$/)).toHaveLength(0)
+  })
+
+  test('is not waited for by hours that Postgres holds', async ({ page, api, server }) => {
+    api.db.timeline = counted({ total: counts(5, 0) })
+    const release = server.hold('GET', /^\/analytics\/status$/)
+    await open(page, '/', server)
+    await expect(figure(page, 'Finished')).toHaveText('Finished5')
+    release()
+  })
+
+  test('has the jobs and the errors of a day, each read again as often as those of an hour', async ({ page, api, server }) => {
+    const pass = await goOn(page, api)
+    api.db.history = week()
+    const asked = () => [/^\/analytics\/overview$/, /^\/analytics\/errors$/].map((route) => api.sent('GET', route).filter((c) => Date.parse(c.query.from) > NOW - DAY - MIN).length)
+    await open(page, '/?last=86400000', server)
+    await expect(figure(page, 'Failed')).toHaveText('Failed30was 30')
+    await expect(errors(page)).toContainText('SourceError')
+    expect(asked()).toEqual([1, 1])
+    await pass(10_500)
+    await expect.poll(asked).toEqual([2, 2])
+    expect(api.sent('GET', /^\/stats\/(timeline|errors)$/).filter((c) => c.query.step || c.query.parts)).toHaveLength(0)
   })
 
   test('says what of it cannot be read when ClickHouse does not answer, and shows what is in hand', async ({ page, api, server }) => {
@@ -717,8 +823,8 @@ test.describe('with history', () => {
     await expect(errors(page)).toContainText('The errors could not be read')
     await expect(errors(page)).toContainText('ClickHouse did not answer')
     await expect(page.getByRole('group', { name: 'Show runs by state' })).toContainText('Completed 1')
-    // The attempts were not counted, so nothing says they were.
-    await expect(jobs(page)).not.toContainText('attempts')
+    await expect(jobs(page).getByRole('alert')).toHaveText('The jobs of this range could not be read: ClickHouse did not answer')
+    await expect(figure(page, 'Finished')).toHaveText('Finished—')
   })
 })
 
