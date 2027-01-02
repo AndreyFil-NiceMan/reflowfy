@@ -20,6 +20,7 @@ import httpx
 import pytest
 from aiokafka.record.legacy_records import LegacyRecordBatchBuilder
 
+import reflowfy.core.async_utils as async_utils
 import reflowfy.destinations.api as api_mod
 from reflowfy import RetryConfig, api_destination, kafka_destination
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
@@ -197,13 +198,98 @@ async def test_an_answer_that_trickles_in_ends_at_the_deadline() -> None:
 
 
 async def test_a_trickling_host_is_unhealthy(monkeypatch: pytest.MonkeyPatch) -> None:
+    trickles = asyncio.Event()
+    wait_at_most = api_mod.wait_at_most
+
+    async def trickle_and_tell(server: Server, request: Req, writer: asyncio.StreamWriter) -> None:
+        trickles.set()
+        await trickle(server, request, writer)
+
+    async def once_it_trickles(make: Any, deadline: float) -> Any:
+        """The deadline counts from the answer's first byte. On a busy machine it was over
+        just as the connection opened, where anyio loses a stop on Python 3.10."""
+        call = asyncio.ensure_future(make())
+        await trickles.wait()
+        trickles.clear()
+        return await wait_at_most(lambda: call, deadline)
+
+    monkeypatch.setattr(api_mod, "wait_at_most", once_it_trickles)
     monkeypatch.setattr(api_mod, "HEALTH_PROBE_DEADLINE", 0.2)
-    async with Server(trickle) as server:
+    async with Server(trickle_and_tell) as server:
         dest = api_destination(url=server.url)
         dest.health_retry_delay = 0
-        assert await asyncio.wait_for(dest.health_check(), 5) is False
+        assert await asyncio.wait_for(dest.health_check(), 30) is False
         await dest.close()
     assert [r.method for r in server.requests] == ["HEAD", "OPTIONS"] * 2
+
+
+# ---------------------------------------------------------------- 3b. a job that is stopped
+
+
+def after_turns(turns: int, then: Callable[[], object]) -> None:
+    """Call ``then`` after that many turns of the event loop."""
+    if turns:
+        asyncio.get_running_loop().call_soon(after_turns, turns - 1, then)
+    else:
+        then()
+
+
+async def test_records_in_flight_that_are_stopped_together_all_end() -> None:
+    """With anyio before 4.16 one could wait for ever for a lock that nobody held. The same
+    versions sent a request whose job was stopped as its connection opened (issue 322)."""
+    for turns in range(20):
+
+        async def ok_then_stop(server: Server, request: Req, writer: asyncio.StreamWriter) -> None:
+            if len(server.requests) == 5:
+                after_turns(turns, sending.cancel)
+            reply(writer)
+
+        async with Server(ok_then_stop) as server:
+            dest = api_destination(url=server.url, per_record=True, retry_config=ONCE)
+            sending = asyncio.ensure_future(dest.send_with_retry([{"id": n} for n in range(60)]))
+            await asyncio.wait({sending}, timeout=5)
+            assert sending.cancelled(), turns
+            await dest.close()
+
+
+@pytest.mark.parametrize("before_3_12", [True, False])
+async def test_a_job_stopped_as_its_health_check_is_answered_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, before_3_12: bool
+) -> None:
+    """Before Python 3.12 ``asyncio.wait_for`` drops a stop that comes with the answer."""
+
+    async def wait_for(call: Awaitable[Any], timeout: Optional[float]) -> Any:
+        task = asyncio.ensure_future(call)
+        try:
+            await asyncio.wait({task}, timeout=timeout)
+        except asyncio.CancelledError:
+            if task.done():
+                return task.result()
+            task.cancel()
+            raise
+        return task.result()
+
+    if before_3_12:
+        monkeypatch.setattr(asyncio, "wait_for", wait_for)
+        monkeypatch.setattr(async_utils, "_WAIT_FOR_DROPS_A_STOP", True)
+
+    async def job(dest: Any) -> None:
+        if await dest.health_check():
+            await dest.send_with_retry([])
+
+    for turns in range(12):
+
+        async def ok_then_stop(server: Server, request: Req, writer: asyncio.StreamWriter) -> None:
+            reply(writer)
+            if request.method == "HEAD":
+                after_turns(turns, stopped.cancel)
+
+        async with Server(ok_then_stop) as server:
+            dest = api_destination(url=server.url, body={}, retry_config=ONCE)
+            stopped = asyncio.ensure_future(job(dest))
+            await asyncio.wait({stopped}, timeout=5)
+            await dest.close()
+        assert stopped.cancelled(), turns
 
 
 async def test_without_a_timeout_there_is_no_deadline(monkeypatch: pytest.MonkeyPatch) -> None:

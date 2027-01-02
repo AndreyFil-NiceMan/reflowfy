@@ -1,0 +1,24 @@
+feature = "A job that is stopped sends no further HTTP request, and ends"
+no_plan = "a bug fix: a stop could be lost in a request of api_destination"
+
+[[cover]]
+what = """A job stopped just as its health check is answered sends nothing: before Python 3.12
+asyncio.wait_for dropped the stop. With anyio 4.16 or later, which is required now, a stop that comes as
+a connection opens is kept too (on Python 3.11 or later), and requests stopped together all end: one could
+wait for ever, and the worker had to restart."""
+crosses = "nothing"
+source = ["reflowfy/destinations/api.py", "reflowfy/core/async_utils.py"]
+unit = [
+    "tests/unit/test_send_safety.py::test_a_job_stopped_as_its_health_check_is_answered_sends_nothing",
+]
+e2e = [
+    "tests/e2e/destinations/test_api_destination.py::TestPipelineExecution::test_pipeline_completes_with_valid_params",
+    "tests/e2e/test_step_timeout.py::test_a_batch_step_past_its_timeout_fails_the_job",
+]
+e2e_exempt = { "reflowfy/destinations/api.py:174" = "a destination with timeout=None, which has no deadline; no e2e pipeline sets it; unit-tested (test_without_a_timeout_there_is_no_deadline)" }
+
+[cover.guards]
+"tests/unit/test_send_safety.py::test_records_in_flight_that_are_stopped_together_all_end" = "fails with anyio 4.13, which the lock file had; the fix is the newer anyio, not code"
+
+[cover.observability]
+none = "a bug fix without a new outcome: a stopped job is logged and counted as before"

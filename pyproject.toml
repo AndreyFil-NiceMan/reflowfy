@@ -26,6 +26,9 @@ dependencies = [
     "uvicorn[standard]>=0.25.0",
     "pydantic>=2.5.0",
     "httpx>=0.24.0",
+    # Under httpx. Before 4.16 it drops a stop that comes just as a connection opens, and when
+    # many requests are stopped together one can wait for ever: the worker then had to restart.
+    "anyio>=4.16.0",
     # Only to be there: httpcore (under httpx) tries `import sniffio` for every lock and cancel
     # scope, and Python searches the disk again each time it is missing, which was ~30% of the
     # CPU of a request. httpx and anyio (since 4.12) no longer bring it.
