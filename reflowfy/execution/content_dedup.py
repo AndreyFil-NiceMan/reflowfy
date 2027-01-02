@@ -8,6 +8,7 @@ job may fail), so it makes this one wait (`RecordsInFlight`). The async claim/re
 PostgreSQL using whatever AsyncSession factory the worker provides.
 """
 
+import contextlib
 import hashlib
 import json
 import re
@@ -17,6 +18,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy import Table, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from reflowfy.core.record_templates import values_at
 from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
 from reflowfy.core.secrets import SecretRef, names_credential, without_secrets
 from reflowfy.core.serialization import to_json_safe
@@ -188,19 +190,29 @@ class DedupKeyMissing(KeyError):
 def record_identity(record: Any, dedup_key: Optional[DedupKey], runtime_params: Any) -> Any:
     """What identifies one record for dedup: the whole record, one field, or a key function.
 
-    A ``str`` key is looked up in the record (``KeyError`` if missing — the job fails
-    rather than sending unchecked); a callable gets ``(record, runtime_params)``.
+    A ``str`` key is the record's own field, as stored hashes have it, or else the one under
+    ``data`` or at a dotted path. There a null is no identity: all records with one would
+    share it, and only the first be sent. ``KeyError`` when there is none — the job fails
+    rather than sending unchecked. A callable gets ``(record, runtime_params)``.
     """
     if dedup_key is None:
         return to_json_safe(record)
     if isinstance(dedup_key, str):
-        try:
-            return to_json_safe(record[dedup_key])
-        except KeyError:
-            # The bare KeyError said only "'order_id'".
-            raise DedupKeyMissing(
-                f"dedup_key {dedup_key!r}: a record has no field {dedup_key!r}"
-            ) from None
+        own = isinstance(record, dict) and dedup_key in record
+        found = [] if own else values_at(record, dedup_key)
+        value = next((v for v in found if v is not None), None)
+        if value is not None:
+            return to_json_safe(value)
+        if not found:  # its own, or a mapping that answers by its own rules (a defaultdict)
+            with contextlib.suppress(KeyError):
+                return to_json_safe(record[dedup_key])
+        # The bare KeyError said only "'order_id'".
+        problem = (
+            f"a record's field {dedup_key!r} is null"
+            if found
+            else f"a record has no field {dedup_key!r}"
+        )
+        raise DedupKeyMissing(f"dedup_key {dedup_key!r}: {problem}")
     try:
         return to_json_safe(dedup_key(record, runtime_params))
     except KeyError as e:

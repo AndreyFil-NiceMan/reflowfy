@@ -686,3 +686,43 @@ class TestStoppingAtAFailedJob:
             yield
 
         assert _more_planned(plan()) is True
+
+
+class TestDedupKey:
+    """``run_pipeline`` reads each record's ``dedup_key`` as the worker does before it sends."""
+
+    def _run(self, key: Any, duplicates: bool = False, **kwargs: Any) -> Any:
+        class Keyed(AbstractPipeline[RuntimeParams]):
+            name = "tk_keyed"
+            enable_duplicate_records = duplicates
+            dedup_key = key
+
+            def define_source(self, runtime_params: Any) -> Any:
+                raise AssertionError("the test gives the records")
+
+            def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+                return []
+
+            def define_destination(self, records: Any, runtime_params: Any) -> Any:
+                return CaptureDestination()
+
+        return run_pipeline(Keyed, records=[{"id": 1}, {"id": 2}], **kwargs)
+
+    @pytest.mark.parametrize("send", [True, False])
+    def test_a_record_without_the_key_fails_the_run(self, send: bool) -> None:
+        result = self._run("order_id", send=send)
+        assert not result.ok and result.sent == []
+        assert str(result.error) == "dedup_key 'order_id': a record has no field 'order_id'"
+
+    def test_a_key_function_gets_the_record_and_the_params(self) -> None:
+        seen: List[Any] = []
+
+        def key(rec: Any, params: Any) -> Any:
+            seen.append((rec["data"]["id"], params["pipeline_name"]))
+
+        assert_ok(self._run(staticmethod(key)))
+        assert seen == [(1, "tk_keyed"), (2, "tk_keyed")]
+
+    def test_a_field_under_data_and_no_key_at_all_pass(self) -> None:
+        assert len(self._run("id").sent) == 2
+        assert len(self._run(None, duplicates=True).sent) == 2

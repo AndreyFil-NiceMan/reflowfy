@@ -37,6 +37,7 @@ from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import targets_of
+from reflowfy.execution.content_dedup import record_identity
 from reflowfy.execution.job_runner import (
     log_job_dropped,
     log_failed_records,
@@ -411,6 +412,10 @@ def execute(
                     raw = session.main_fetches.get(id(sub))
                     job.fetched = fetched if raw is None else to_json_safe(raw)[:remaining]
                     _log_job(job, job_logger or logger)
+                    if not fork.enable_duplicate_records:
+                        # A record without its dedup_key fails the job on the worker.
+                        for record in job.records:
+                            record_identity(record, fork.dedup_key, job_params)
                     if job.records and send and sender is not None:
                         sender(job.destination, job.records, job_params)
                         job.sent = True
