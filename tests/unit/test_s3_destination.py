@@ -489,6 +489,23 @@ async def test_the_objects_written_are_logged_without_their_keys(
     assert "ann" not in line.getMessage()
 
 
+async def test_destinations_with_the_same_config_of_the_author_share_one_client(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``Config`` a project keeps in a module, as it was before any client was made of it."""
+    opened: List[Any] = []
+    real_open = s3_module._open_client
+    monkeypatch.setattr(
+        s3_module, "_open_client", lambda given: opened.append(given) or real_open(given)
+    )
+    config = Config(retries={"total_max_attempts": 1})
+    async with loop_pool_scope():
+        for job in range(3):
+            await write(make(s3, config=config), [{"id": job}], job=f"job-{job}")
+    assert len(opened) == 1
+    assert vars(config)["retries"] == {"total_max_attempts": 1}
+
+
 async def test_the_client_is_closed_with_the_destination(
     s3: FakeS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
