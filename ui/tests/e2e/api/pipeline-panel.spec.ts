@@ -246,12 +246,26 @@ test.describe('Its runs', () => {
       await route.fulfill({ status: 502, contentType: 'application/json', body: '{"detail":"The manager is unavailable"}' })
     })
     await open(page, '/pipelines/orders_sync', server)
-    await expect(fact(page, 'Last run')).toHaveText(['5 min ago', 'Reading'])
+    await expect(fact(page, 'Last run')).toHaveText(['5 min ago', /^Manual/])
     await expect(fact(page, 'A run takes').first()).toHaveText('—')
     await expect(section(page, 'Recent runs').getByRole('table')).toHaveCount(0)
     answer()
     await expect(section(page, 'Recent runs').getByRole('alert')).toHaveText('The runs could not be read: The manager is unavailable')
     await expect(page.getByRole('dialog', { name: 'orders_sync' })).not.toContainText('Never run')
+  })
+
+  test('the last one is the one the list and the header name, also while the panel cannot read its own', async ({ page, api, server }) => {
+    await page.clock.install()
+    api.db.executions = [execution({ execution_id: 'e-bad', state: 'failed', jobs_failed: 1, created_at: ago(56), completed_at: ago(55) })]
+    await open(page, '/pipelines/orders_sync', server)
+    await expect(page.locator('[data-slot=alert]')).toContainText('1 job failed in the last run')
+    await expect(section(page, 'Recent runs').getByRole('row')).toHaveCount(2)
+    await page.route(/\/executions\/page\?.*pipeline=/, (route) => route.fulfill({ status: 503, contentType: 'application/json', body: '{"detail":"The manager is unavailable"}' }))
+    api.db.executions.unshift(execution({ execution_id: 'e-good', state: 'completed', created_at: ago(2), completed_at: ago(1) }))
+    await page.clock.runFor(31_000)
+    await expect(header(page)).toContainText('Completed')
+    await expect(fact(page, 'Last run').first()).toHaveText(/^[23] min ago$/)
+    await expect(page.locator('[data-slot=alert]')).toHaveCount(0)
   })
 
   test('of one that never ran are not said to be none before the answer, nor when it fails', async ({ page, api, server }) => {
@@ -511,7 +525,9 @@ test.describe('Its performance', () => {
     await open(page, '/pipelines/orders_sync?tab=performance', server)
     await expect(section(page, 'Top errors').getByRole('listitem')).toHaveCount(4)
     await expect(section(page, 'Top errors').getByRole('listitem').first()).toContainText('KeyError9 jobs')
-    await expect(section(page, 'Top errors').getByRole('link', { name: '1 more type, 1 job' })).toHaveAttribute('href', '#/errors?pipeline=orders_sync&range=7d')
+    await expect(section(page, 'Top errors')).toContainText('1 more type, 1 job')
+    // That count is not on the Errors page, which lists types whose jobs all went well later too.
+    await expect(section(page, 'Top errors').getByRole('link')).toHaveText(['All errors'])
     await open(page, '/pipelines/enrich_users?tab=performance', server)
     await expect(section(page, 'Slowest steps')).toContainText('No job ran a step in this range.')
     await expect(section(page, 'Jobs ended per day')).toContainText('0 jobs · 0 failed')

@@ -115,7 +115,7 @@ function Body({ p, lastRuns, past, range }: OfList & { p: Pipeline }) {
         <TabsTrigger value="configuration">Configuration</TabsTrigger>
       </TabsList>
       <TabsContent value="overview" className="grid gap-5">
-        <Overview p={p} page={page} last={last} noRuns={noRuns} none={none} past={past} range={range} showRuns={() => show('runs')} />
+        <Overview p={p} page={page} last={last} row={lastRuns.rows.get(p.name)} noRuns={noRuns} none={none} past={past} range={range} showRuns={() => show('runs')} />
       </TabsContent>
       <TabsContent value="runs" className="grid gap-5">
         <Runs p={p} page={page} noRuns={noRuns} />
@@ -154,19 +154,21 @@ interface OverviewProps extends Omit<OfList, 'lastRuns'> {
   p: Pipeline
   page: RunsPage
   last: LastRun | undefined
+  /** The last run itself, where Postgres still holds it. */
+  row: Execution | undefined
   noRuns: string
   none: string
   showRuns: () => void
 }
 
-function Overview({ p, page, last, noRuns, none, past, range, showRuns }: OverviewProps) {
+function Overview({ p, page, last, row, noRuns, none, past, range, showRuns }: OverviewProps) {
   const { history } = useLevel()
   const of: Rates | undefined = past.data?.get(p.name)
   const now = serverNow()
   // Postgres keeps a failed run longer than the others: the newest it holds may not be the last. A run
   // it has purged may still be a row here, from the history.
   const gone = last && !last.kept && page.rows.every((r) => Date.parse(last.at) > (last.ended ? endOf(r, now) : startOf(r)))
-  const newest = gone ? undefined : page.rows[0]
+  const newest = row ?? (gone ? undefined : page.rows[0])
   const failed = newest !== undefined && newest.jobs.failed > 0 ? newest : undefined
   const took = page.rows.filter((r) => r.completed_at).map((r) => lengthOf(r, now)).sort((a, b) => a - b)
   const next = nextSchedule(p)
@@ -197,7 +199,7 @@ function Overview({ p, page, last, noRuns, none, past, range, showRuns }: Overvi
         <Fact
           name="Last run"
           value={newest ? ago(startedAt(newest), now) : last ? ago(last.at, now) : page.loading || page.error ? '—' : none}
-          note={newest ? triggerLabel(newest.triggered_by) : last ? (last.kept ? 'Reading' : 'No longer kept') : page.error ? 'Could not be read' : page.loading ? 'Reading' : 'Use Run to start it'}
+          note={newest ? triggerLabel(newest.triggered_by) : last ? 'No longer kept' : page.error ? 'Could not be read' : page.loading ? 'Reading' : 'Use Run to start it'}
         />
         {history && (
           <Fact
@@ -498,7 +500,6 @@ function PipelineHistory({ p }: { p: Pipeline }) {
   const { days, steps, skips, errors } = read.data
   const totalJobs = days.reduce((a, d) => a + d.jobs, 0)
   const totalFailed = days.reduce((a, d) => a + d.failed, 0)
-  const allErrors = `/errors?${new URLSearchParams({ pipeline: name, range })}`
   const moreErrors = errors.slice(ERRORS_SHOWN)
   const maxP95 = Math.max(1, ...steps.map((s) => s.p95_ms))
   return (
@@ -585,7 +586,7 @@ function PipelineHistory({ p }: { p: Pipeline }) {
             <CardHeader>
               <CardTitle><h3 id="h-perr">Top errors</h3></CardTitle>
               <CardAction>
-                <Link to={allErrors} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+                <Link to={`/errors?${new URLSearchParams({ pipeline: name, range })}`} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
                   All errors <ArrowRight />
                 </Link>
               </CardAction>
@@ -608,9 +609,7 @@ function PipelineHistory({ p }: { p: Pipeline }) {
             )}
             {moreErrors.length > 0 && (
               <p className="empty">
-                <Link to={allErrors} className="text-link hover:underline">
-                  {plural(moreErrors.length, 'more type')}, {plural(moreErrors.reduce((n, r) => n + r.failed_jobs, 0), 'job')}
-                </Link>
+                {plural(moreErrors.length, 'more type')}, {plural(moreErrors.reduce((n, r) => n + r.failed_jobs, 0), 'job')}
               </p>
             )}
           </Card>
