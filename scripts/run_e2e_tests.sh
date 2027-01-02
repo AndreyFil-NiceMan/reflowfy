@@ -88,16 +88,8 @@ cleanup() {
     timer_report "run_e2e_tests"
 }
 
-# Prevent overlapping runs: a second invocation's startup `rm -rf $WORKSPACE`
-# would unlink the CWD of a run already in progress, which is exactly what
-# produces the getwd error. Acquire an exclusive lock BEFORE arming the EXIT
-# trap so a lock failure cannot trigger cleanup of the other run's workspace.
-LOCKFILE="$PROJECT_ROOT/.e2e_workspace.lock"
-exec 200>"$LOCKFILE"
-if ! flock -n 200; then
-    log_error "Another E2E run holds $LOCKFILE. Refusing to start (would corrupt its workspace)."
-    exit 1
-fi
+# Before the EXIT trap: a run that is stopped while it waits must not clean up the other's.
+acquire_e2e_lock
 
 trap cleanup EXIT
 

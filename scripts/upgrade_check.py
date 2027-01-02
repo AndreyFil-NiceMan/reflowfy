@@ -14,6 +14,7 @@ its ledger is in memory. Ends with this checkout's distributed stack up.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import IO
 
 import httpx
 
@@ -30,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OLD = ROOT / ".feature-gates" / "last-release"
 SINK = "reflofy-e2e-upgrade-sink"
 SINK_URL = "http://localhost:8094"
+LOCK = Path.home() / ".cache/reflowfy/e2e.lock"  # E2E_LOCK in scripts/e2e_lib.sh
 NETWORK = "e2e_workspace_reflowfy-network"
 PIPELINE = "dist_abstract"
 RECORDS = 1500
@@ -51,6 +54,22 @@ def stack(checkout: Path, *args: str) -> None:
            if k not in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "PYTHONPATH")}
     print(f"\n({checkout.name}) $ scripts/e2e_dev.sh {' '.join(args)}", flush=True)
     subprocess.run(["./scripts/e2e_dev.sh", *args], cwd=checkout, env=env, check=True)
+
+
+def hold_the_stack() -> IO[str]:
+    """Keep other e2e runs of this machine out until the whole check is over."""
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    lock = LOCK.open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"the e2e stack is in use; waiting for: {LOCK.read_text().strip()}", flush=True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    lock.truncate(0)
+    lock.write(f"upgrade_check.py, process {os.getpid()}, in {ROOT}\n")
+    lock.flush()
+    os.environ["E2E_LOCK_HELD"] = "1"
+    return lock
 
 
 def remove_old() -> None:
@@ -84,6 +103,7 @@ def main() -> int:
     # The tag as git names it, not the text that was typed.
     release = known[known.index(parser.parse_args().release)]
 
+    lock = hold_the_stack()
     remove_old()
     subprocess.run(["git", "worktree", "add", "--quiet", "--detach", str(OLD), release],
                    cwd=ROOT, check=True)
@@ -121,6 +141,7 @@ def main() -> int:
     finally:
         subprocess.run(["docker", "rm", "-f", SINK], capture_output=True, check=False)
         remove_old()
+        lock.close()
 
 
 if __name__ == "__main__":
