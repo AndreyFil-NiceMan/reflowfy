@@ -382,6 +382,7 @@ def _stub_pipeline() -> Any:
     """The least run_batch needs of a pipeline when the job core is stubbed out."""
     stub = types.SimpleNamespace(name="stub", define_transformations=lambda records, params: [])
     stub.execution_only_params = ()
+    stub.enable_duplicate_records = True
     return stub
 
 
