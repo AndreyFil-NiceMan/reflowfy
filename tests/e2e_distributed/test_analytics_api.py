@@ -149,8 +149,8 @@ def test_a_job_that_two_workers_failed_differently_counts_under_its_last_error(
     assert api.post(f"/executions/{execution_id}/retry-failed").status_code == 200
     found = _eventually(types, lambda t: len(t) == 2)
     assert found == {"DestinationError": (1, 0), "PermanentDestinationError": (1, 1)}
-    # Of a range before the retry, its failure there: it is still a failed job.
-    assert types(to=between) == {"DestinationError": (1, 1)}
+    # Of a range before the retry, its failure there; as a failed job it is where it ended last.
+    assert types(to=between) == {"DestinationError": (1, 0)}
 
 
 def test_a_pipeline_whose_runs_had_no_job_has_no_durations(

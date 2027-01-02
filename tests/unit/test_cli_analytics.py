@@ -6,8 +6,9 @@ from typing import Any, Iterator, List
 import pytest
 from typer.testing import CliRunner
 
-from analytics_support import FakeClickHouse
+from analytics_support import FakeClickHouse, Server
 from reflowfy.analytics import client as client_mod
+from reflowfy.analytics import one_shard
 from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.cli.commands import analytics_cmd
 from reflowfy.cli.main import app
@@ -226,3 +227,29 @@ def test_a_bad_address_is_quoted_without_its_password(monkeypatch: pytest.Monkey
     result = run("init")
     assert result.exit_code == 2
     assert "admin:***@ch" in result.output and "s3cretpw" not in result.output
+
+
+@pytest.mark.parametrize("command", ["init", "status"])
+def test_an_address_that_reaches_two_servers_is_not_ready(
+    clickhouse: FakeClickHouse, logged: Any, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    run("init")
+    monkeypatch.setenv("CLICKHOUSE_URL", "http://u:hunter2@ch:8123")
+    clickhouse.servers = [Server("a"), Server("b")]
+    result = run(command)
+    assert result.exit_code == 1, result.output
+    assert "do not hold the same rows (host-a, host-b)" in result.output
+    assert "Point CLICKHOUSE_URL at one server" in result.output
+    assert "✓ Ready" not in result.output and "hunter2" not in result.output
+    [event] = [r for r in logged if getattr(r, "event", "") == "analytics_address_split"]
+    assert event.servers == ["host-a", "host-b"]
+
+
+def test_status_says_when_the_address_could_not_be_checked(
+    clickhouse: FakeClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run("init")
+    monkeypatch.setattr(one_shard, "look", lambda *_: one_shard.Look(0, [], "DatabaseError"))
+    result = run("status")
+    assert result.exit_code == 0 and "Ready" in result.output
+    assert "could not check that CLICKHOUSE_URL reaches one shard (DatabaseError)" in result.output

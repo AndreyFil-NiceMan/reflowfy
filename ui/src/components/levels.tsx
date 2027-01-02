@@ -20,12 +20,23 @@ export const LEVEL_LABEL: Record<DataLevel, string> = {
 
 export { useLevel, useLevelKnown }
 
+/** Whether the sync found that CLICKHOUSE_URL reaches servers with different rows: each read then
+ * answers from whichever it reached. */
+export const useHistorySplit = () => useStore((s) => s.history?.last_error_type === 'HistorySplit')
+
 /** "synced 4 s ago": finished data comes from ClickHouse, a few seconds behind Postgres. */
 export function SyncedAgo() {
   const synced = useStore((s) => s.synced_at)
   const now = useNow(1000)
   const { history } = useLevel()
+  const split = useHistorySplit()
   if (!history) return null
+  if (split)
+    return (
+      <span className="synced fail-text" title="CLICKHOUSE_URL reaches ClickHouse servers that do not hold the same rows: see System">
+        <History size={12} aria-hidden="true" /> history is split over several servers, so these numbers change
+      </span>
+    )
   const s = Math.max(1, Math.round((now - synced) / 1000))
   return (
     <span className="synced" title="Finished runs come from ClickHouse; the manager syncs them every 10 s">

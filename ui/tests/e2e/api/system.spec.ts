@@ -177,6 +177,16 @@ test.describe('the history sync', () => {
     })
   }
 
+  test('a history split over several servers is said here and beside its numbers', async ({ page, api, server }) => {
+    api.db.history = history({ status: historyStatus({ last_error_type: 'HistorySplit', last_error_stream: 'split' }) })
+    await open(page, '/system', server)
+    await expect(stat(page, 'History sync lag')).toContainText('stopped: the history is split')
+    await expect(card(page, 'History sync').getByRole('alert')).toContainText('until it points at one server, or at the replicas of one shard')
+    await page.goto(page.url().replace('#/system', '#/errors'))
+    await expect(page.getByText('history is split over several servers, so these numbers change')).toBeVisible()
+    await expect(page.getByText(/synced \d+ s ago/)).toBeHidden()
+  })
+
   test('a status that cannot be read once leaves what was known', async ({ page, api, server }) => {
     await page.clock.install()
     const heal = api.fail('GET', /^\/analytics\/status$/, 503)

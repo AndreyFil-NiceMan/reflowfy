@@ -196,7 +196,7 @@ export function Spark({ values, width = 96, height = 24, color }: { values: numb
 }
 
 /** The jobs that ended per interval, the failed ones on top of the bar. A job retried by hand counts
- * each time it ended. */
+ * once, when it ended last. */
 export function JobBars({ days, per }: { days: { at: string; jobs: number; failed: number }[]; per: 'hour' | 'day' }) {
   const max = Math.max(1, ...days.map((d) => d.jobs))
   return (

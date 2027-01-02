@@ -235,7 +235,7 @@ test.describe('the performance of a pipeline', () => {
   test('the overview gives the share of runs that succeeded, never rounded up to all', async ({ page, api, server }) => {
     api.db.history = history({ pipelines: [pipelineHistory('orders_sync', { runs: 5000, success_rate: 0.9998 })] })
     await open(page, '/pipelines/orders_sync', server)
-    const share = page.locator('.pipeline-facts > div').filter({ hasText: 'Succeeded, 7 days' })
+    const share = page.locator('.pipeline-facts > div').filter({ hasText: 'Runs succeeded, 7 days' })
     await expect(share).toContainText('99.9%')
     await expect(share).toContainText('5,000 runs')
   })

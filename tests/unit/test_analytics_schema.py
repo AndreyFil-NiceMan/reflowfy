@@ -1,10 +1,14 @@
 """The analytics settings, the ClickHouse client wrapper and the history schema."""
 
 import sys
+import threading
 import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, cast
 
+import clickhouse_connect
 import pytest
+from clickhouse_connect.driver import httputil
 
 from analytics_support import FakeClickHouse, settings
 from reflowfy.analytics import schema
@@ -158,6 +162,7 @@ class TestClient:
         assert client.query_rows("SELECT x", {"p": 1}) == [(1, "a")]
         assert client.query_named("SELECT x", {"p": 1}) == [{"n": 1, "s": "a"}]
         client.insert("db.t", [(1,)], ("a",), "tok")
+        client.reconnect()  # a shared pool is left alone
         client.close()
         assert calls[3] == (
             "insert",
@@ -179,11 +184,73 @@ class TestClient:
             seen.update(kwargs)
             return object()
 
-        monkeypatch.setitem(
-            sys.modules, "clickhouse_connect", types.SimpleNamespace(get_client=get_client)
-        )
+        monkeypatch.setattr(clickhouse_connect, "get_client", get_client)
+        monkeypatch.setenv("http_proxy", "http://proxy:3128")
+        monkeypatch.setenv("https_proxy", "http://proxy:3129")
+        monkeypatch.setenv("no_proxy", "near")
         assert isinstance(connect(settings(url="http://ch")), ClickHouseClient)
-        assert seen["host"] == "ch"
+        assert seen["host"] == "ch" and seen["pool_mgr"].proxy.port == 3128
+        connect(settings(url="https://ch", ca_certs="/ca.pem"))
+        assert seen["pool_mgr"].proxy.port == 3129
+        assert seen["pool_mgr"].connection_pool_kw["ca_certs"] == "/ca.pem"
+        connect(settings(url="http://near"))
+        assert seen["pool_mgr"].proxy is None
+
+    def test_a_refused_connect_keeps_no_connections(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: Dict[str, Any] = {}
+
+        def refuse(**kwargs: Any) -> object:
+            seen.update(kwargs)
+            kwargs["pool_mgr"].connection_from_url("http://ch")
+            raise PermissionError("wrong password")
+
+        monkeypatch.setattr(clickhouse_connect, "get_client", refuse)
+        before = len(httputil.all_managers)
+        with pytest.raises(PermissionError):
+            connect(settings(url="http://ch"))
+        assert len(httputil.all_managers) == before and len(seen["pool_mgr"].pools) == 0
+
+    def test_reconnect_opens_a_new_connection_and_close_keeps_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        peers: List[Any] = []
+
+        class Answer(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:
+                peers.append(self.client_address)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        seen: Dict[str, Any] = {}
+
+        def get_client(**kwargs: Any) -> object:
+            seen.update(kwargs)
+            return types.SimpleNamespace(close=lambda: None)
+
+        monkeypatch.setattr(clickhouse_connect, "get_client", get_client)
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            client, pool = connect(settings(url=url)), seen["pool_mgr"]
+            for _ in range(2):
+                pool.request("GET", url)
+            client.reconnect()
+            pool.request("GET", url)
+            client.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert peers[0] == peers[1] != peers[2]
+        assert pool not in httputil.all_managers and len(pool.pools) == 0
 
     def test_the_readers_queries_are_read_only_and_bounded(
         self, monkeypatch: pytest.MonkeyPatch

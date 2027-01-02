@@ -138,8 +138,11 @@ through `FORWARDED`, which reads a whole answer first).
   `live_stream_unavailable` / `live_stream_lost`.
 - Console: `ui/src/api/events.ts` (fetch, since EventSource cannot send the token) and `store.ts`
   (`openStream`): **one stream per tab** (a browser opens six connections per host), closed while
-  the tab is hidden; `state.pushed` is what stops the polling. An answer asked for before an event
-  never overwrites it (`pushedSince`).
+  the tab is hidden; `state.pushed` is what stops the polling. An answer about a
+  run that was asked for before what is shown of it, an event or another answer, never overwrites it
+  (`clock`, `shownBy`). `/stats` older than the row still gives what only it has, under the row.
+- Counts of a run's jobs do not say that the jobs are the same: a retry may fail as many again. What is
+  read of its jobs is read again on `movesOf`.
 - What the 15 s poll leaves out (`store.ts`) while the stream goes on: `/pipelines` and `/config`,
   which only another API changes, and the list of runs; each every 5 minutes (`RARELY_MS`). After any
   gap (a hidden tab, a stream that broke off or began afresh) it may be another API, so `returned()` reads them all;
