@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { ChevronDown, Database, ExternalLink, History } from 'lucide-react'
 import type { DataLevel } from '../api/store'
 import { useMaxRangeDays, useStore } from '../api/store'
-import { useLevel } from '../api/level'
+import { useLevel, useLevelKnown } from '../api/level'
 import { DEMO_KIBANA_URL, kibanaLogsUrl, logQuery, type LogFilter } from '../lib/kibana'
 import { RANGE_HOURS, rangeAllowed, tooFarBack, type RangeKey } from '../lib/range'
 import { useNow } from './bits'
@@ -18,17 +18,25 @@ export const LEVEL_LABEL: Record<DataLevel, string> = {
   telemetry: 'History + telemetry',
 }
 
-export { useLevel }
+export { useLevel, useLevelKnown }
 
-/** Whether the API has said which level it is: until then "off" would be a guess. */
-export const useLevelKnown = () => useStore((s) => s.source !== 'live' || s.history_asked)
+/** Whether the sync found that CLICKHOUSE_URL reaches servers with different rows: each read then
+ * answers from whichever it reached. */
+export const useHistorySplit = () => useStore((s) => s.history?.last_error_type === 'HistorySplit')
 
 /** "synced 4 s ago": finished data comes from ClickHouse, a few seconds behind Postgres. */
 export function SyncedAgo() {
   const synced = useStore((s) => s.synced_at)
   const now = useNow(1000)
   const { history } = useLevel()
+  const split = useHistorySplit()
   if (!history) return null
+  if (split)
+    return (
+      <span className="synced fail-text" title="CLICKHOUSE_URL reaches ClickHouse servers that do not hold the same rows: see System">
+        <History size={12} aria-hidden="true" /> history is split over several servers, so these numbers change
+      </span>
+    )
   const s = Math.max(1, Math.round((now - synced) / 1000))
   return (
     <span className="synced" title="Finished runs come from ClickHouse; the manager syncs them every 10 s">

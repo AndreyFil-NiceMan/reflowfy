@@ -13,7 +13,7 @@ import { ago, countdown, dayClock, num, shortId } from '../lib/format'
 import { queuedLimits } from '../lib/limits'
 import { recordCount } from '../lib/runForm'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -111,14 +111,14 @@ export function Dlq() {
         <div>
           <h1>DLQ</h1>
           <p>
-            Runs queued for later, each with its own parameters, rate limits and reason. Despite the name it is not a failure sink: nothing lands here by itself. Due runs
-            start on the scheduler’s next poll; runs of one pipeline with the same parameters and limits start as one execution.
+            Runs queued for later, each with its own parameters, rate limits and reason. Despite the name it is not a failure sink: nothing lands here by itself. To queue one, run a
+            pipeline and set its start to Later. Due runs start on the scheduler’s next poll; runs of one pipeline with the same parameters and limits start as one execution.
           </p>
         </div>
         <div className="actions">
-          <Button data-guide="queue-run" onClick={() => setQueueing({ kind: 'new' })}>
+          <Link data-guide="queue-run" className={buttonVariants()} to="/pipelines">
             <CalendarPlus /> Queue a run
-          </Button>
+          </Link>
         </div>
       </div>
 
@@ -141,12 +141,12 @@ export function Dlq() {
               <Empty
                 title="Nothing queued"
                 action={
-                  <Button variant="outline" onClick={() => setQueueing({ kind: 'new' })}>
+                  <Link className={buttonVariants({ variant: 'outline' })} to="/pipelines">
                     <CalendarPlus /> Queue a run
-                  </Button>
+                  </Link>
                 }
               >
-                Queue a run of any pipeline with its parameters and a start time, for example to re-run a tenant once an upstream fix is out.
+                Run a pipeline and set its start to Later, for example to re-run a tenant once an upstream fix is out.
               </Empty>
             ) : (
                 <Table>

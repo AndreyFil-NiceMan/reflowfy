@@ -4,7 +4,7 @@ import { ArrowRight, ChevronLeft, ChevronRight, RotateCcw, Search } from 'lucide
 import type { JobFilters, JobSort } from '../api/jobQuery'
 import { call } from '../api/client'
 import * as live from '../api/live'
-import { countsOf, mockFindJob, useJobs, useStore, type useErrorGroups } from '../api/store'
+import { movesOf, mockFindJob, useJobs, useStore, type useErrorGroups } from '../api/store'
 import { JOB_STATES, type Execution, type ExecutionState, type Job } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
@@ -555,14 +555,14 @@ export function JobPanel({ e, page, set }: { e: Execution; page: JobPage; set: S
   const id = params.get('job')
   const onPage = page.jobs.find((j) => j.job_id === id)
   // A job of another tab, page or filter (a sample, a link): read on its own, again while it runs,
-  // and when the run's counts move, for a retry starts a job that was over once more.
+  // and when the run's jobs changed, for a retry starts a job that was over once more.
   const elsewhere = useHistory<Job | null>(
     `job ${e.execution_id} ${id}`,
     () => live.read.job(e.execution_id, id ?? ''),
     () => (id ? mockFindJob(e, id) : null),
     id !== null && !page.loading && !onPage,
     (j) => (j && !isJobOver(j.state) ? 3000 : null),
-    countsOf(e),
+    movesOf(e),
   )
   // One that leaves the page is still known: its row stays until the read of its own answers, so
   // what the reader opened in the panel stays open.

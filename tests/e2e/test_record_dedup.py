@@ -21,10 +21,8 @@ MOCK_URL = os.getenv("E2E_MOCK_HTTP_URL", "http://localhost:8091")
 MAX_WAIT = 60
 
 
-def _run(client, run_tag):
-    resp = client.post(
-        "/run", json={"pipeline_name": "e2e_record_dedup", "runtime_params": {"run": run_tag}}
-    )
+def _run(client, run_tag, pipeline="e2e_record_dedup"):
+    resp = client.post("/run", json={"pipeline_name": pipeline, "runtime_params": {"run": run_tag}})
     assert resp.status_code == 202, f"/run failed: {resp.text}"
     execution_id = resp.json()["execution_id"]
     deadline = time.time() + MAX_WAIT
@@ -69,3 +67,12 @@ class TestRecordDedup:
         stats = _run(client, second)
         assert stats["deduplicated_jobs"] == 0
         assert sum(_ids(second).values()) == 6
+
+    def test_a_key_under_data_is_found(self, client):
+        """Every job failed: the field was looked up in the record itself only."""
+        tag = f"data-{time.time_ns()}"
+        stats = _run(client, tag, "e2e_dedup_under_data")
+        assert stats["state"] == "completed" and stats["jobs_failed"] == 0, stats
+        assert _ids(tag) == Counter({i: 1 for i in range(1, 7)})
+        again = _run(client, tag, "e2e_dedup_under_data")
+        assert again["deduplicated_jobs"] == 2, again

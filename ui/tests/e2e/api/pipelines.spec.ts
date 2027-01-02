@@ -404,6 +404,32 @@ test.describe('The last run', () => {
   })
 })
 
+test('asks for the last runs one read at a time, so an older answer never replaces a newer', async ({ page, api, server }) => {
+  await page.clock.install()
+  let release = () => {}
+  const held = new Promise<void>((r) => (release = r))
+  let asked = 0
+  await page.route(/\/executions\?.*latest=true/, async (route) => {
+    asked += 1
+    const answer = await route.fetch()
+    await held
+    await route.fulfill({ response: answer })
+  })
+  const of = (state: 'failed' | 'completed') => execution({ execution_id: 'e-daily', pipeline_name: 'enrich_users', state, created_at: ago(600), completed_at: ago(590) })
+  const busy = Array.from({ length: 230 }, (_, i) => execution({ execution_id: `e-busy-${i}`, state: 'completed', created_at: ago(i / 10), completed_at: ago(i / 10) }))
+  api.db.executions = [...busy, of('failed')]
+  await openPipelines(page, server)
+  await expect.poll(() => asked).toBe(1)
+  await page.clock.runFor(31_000)
+  expect(asked).toBe(1)
+  release()
+  await expect(row(page, 'enrich_users')).toContainText('Failed')
+  api.db.executions = [...busy, of('completed')]
+  await page.clock.runFor(16_000)
+  await expect(row(page, 'enrich_users')).toContainText('Completed')
+  expect(asked).toBe(2)
+})
+
 test.describe('With history', () => {
   test('shows how the runs of each went over 7 days', async ({ page, api, server }) => {
     api.db.pipelines.push(listedPipeline({ name: 'plain' }))
@@ -417,7 +443,7 @@ test.describe('With history', () => {
       ],
     })
     await openPipelines(page, server)
-    await expect(page.getByRole('columnheader', { name: 'Success, 7 days' })).toBeVisible()
+    await expect(page.getByRole('columnheader', { name: 'Runs succeeded, 7 days' })).toBeVisible()
     // Rounded down: 100% would say that no run failed.
     await expect(page.getByTitle('999 of 1,000 runs completed')).toHaveText('99.9%')
     await expect(row(page, 'orders_sync').locator('td').nth(3).locator('svg')).toHaveCount(1)
@@ -449,7 +475,7 @@ test.describe('With history', () => {
     api.db.history = history()
     api.db.history.status.max_range_days = 1
     await openPipelines(page, server)
-    await expect(page.getByRole('columnheader', { name: 'Success, 24 h' })).toBeVisible()
+    await expect(page.getByRole('columnheader', { name: 'Runs succeeded, 24 h' })).toBeVisible()
     await expect(page.getByTitle('2 of 3 runs completed').first()).toHaveText('66.6%')
   })
 
@@ -464,6 +490,27 @@ test.describe('With history', () => {
     await expect(row(page, 'orders_sync').getByRole('cell').nth(3)).toHaveText('Not read')
     // No pipeline is without a last run here, so nothing is said of those.
     await expect(page.getByRole('alert')).toHaveCount(1)
+  })
+
+  test('says the same in the list and in the panel opened over it', async ({ page, api, server }) => {
+    await page.clock.install()
+    const went = (runs: number, completed: number) => {
+      api.db.history = history({ pipelines: [pipelineHistory('orders_sync', { runs, runs_by_state: { completed, failed: runs - completed }, success_rate: completed / runs })] })
+    }
+    went(40, 18)
+    await openPipelines(page, server)
+    const listed = page.locator('.pipeline-row', { hasText: 'orders_sync' }).getByTitle(/ runs completed$/)
+    const fact = page.locator('.pipeline-facts > div').filter({ hasText: 'Runs succeeded, 7 days' })
+    await expect(listed).toHaveText('45%')
+    went(30, 18)
+    await page.clock.runFor(14_000)
+    await row(page, 'orders_sync').getByRole('link', { name: 'orders_sync', exact: true }).click()
+    await expect(page.locator('.pipeline-facts')).toBeVisible()
+    await expect(fact).toContainText('45%40 runs')
+    await expect(listed).toHaveText('45%')
+    await page.clock.runFor(17_000)
+    await expect(fact).toContainText('60%30 runs')
+    await expect(listed).toHaveText('60%')
   })
 
   test('keeps the rates it has when a later read fails', async ({ page, api, server }) => {

@@ -1,29 +1,25 @@
-// The side panel that queues a run in the DLQ: from nothing, from an execution, or from a run that
-// was queued before.
+// The side panel that queues a run in the DLQ again: from an execution, or from a run that was queued
+// before. A new one is queued where it is started: RunDrawer, with Later.
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { CalendarClock, CircleAlert } from 'lucide-react'
-import { failure, queuedParams, scheduleDlq, useStore, useWatchExecution } from '../api/store'
+import { failure, queuedParams, scheduleDlq, useStore } from '../api/store'
 import type { ArchivedDlqJob, Execution, Pipeline } from '../api/types'
 import { useLeaving } from '../lib/addressParams'
 import { dayClock, plural, shortId } from '../lib/format'
 import { recordCount, useRunForm, type Prefill } from '../lib/runForm'
-import { startedAt } from '../lib/timeline'
 import { Drawer, useToast, useUnsaved } from './overlays'
 import { ExtraParams, LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Button } from '@/components/ui/button'
 import { SheetClose } from '@/components/ui/sheet'
-import { Refusal, SearchPick } from './controls'
+import { Refusal } from './controls'
 
-export type QueueFrom = { kind: 'new' } | { kind: 'execution'; execution: Execution } | { kind: 'queued'; job: ArchivedDlqJob }
-
-const RECENT_RUNS = 50
+export type QueueFrom = { kind: 'execution'; execution: Execution } | { kind: 'queued'; job: ArchivedDlqJob }
 
 /** `from` null: closed. */
 export function QueueRun({ from, onClose }: { from: QueueFrom | null; onClose: () => void }) {
-  const title = from?.kind === 'execution' ? 'Send to the DLQ' : from?.kind === 'queued' ? 'Queue again' : 'Queue a run for later'
+  const title = from?.kind === 'execution' ? 'Send to the DLQ' : 'Queue again'
   const sub =
     from?.kind === 'execution' ? (
       <>
@@ -81,11 +77,7 @@ function useQueued(job: ArchivedDlqJob | null): { params: Record<string, unknown
 
 function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void }) {
   const pipelines = useStore((s) => s.pipelines)
-  const executions = useStore((s) => s.executions)
   const toast = useToast()
-  const [chosen, setChosen] = useState('')
-  const [copyId, setCopyId] = useState('')
-  const [chooseErr, setChooseErr] = useState(false)
   const [refused, setRefused] = useState('')
   const [busy, setBusy] = useState(false)
   const leaving = useLeaving()
@@ -97,19 +89,16 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
       open.current = false
     }
   }, [])
-  // A row of the list has no params: they come with the run's /stats.
-  const copyRead = useWatchExecution(copyId)
 
-  const name = from.kind === 'execution' ? from.execution.pipeline_name : from.kind === 'queued' ? from.job.pipeline_name : chosen
+  const name = from.kind === 'execution' ? from.execution.pipeline_name : from.job.pipeline_name
   const p = pipelines.find((x) => x.name === name)
-  const source = from.kind === 'execution' ? from.execution : executions.find((e) => copyId !== '' && e.execution_id === copyId)
   const queued = useQueued(from.kind === 'queued' ? from.job : null)
-  const waiting = queued.waiting || (source !== undefined && !source.stats_read && (copyId === '' || copyRead !== 'missing'))
-  const prefill: Prefill | undefined = from.kind === 'queued' ? { ...from.job, params: queued.params! } : source && fromExecution(source, p)
+  const waiting = queued.waiting || (from.kind === 'execution' && !from.execution.stats_read)
+  const prefill: Prefill = from.kind === 'queued' ? { ...from.job, params: queued.params! } : fromExecution(from.execution, p)
   const form = useRunForm(p, prefill, true)
   const sent = useUnsaved(form.typed && !busy)
 
-  if (name && !p) {
+  if (!p) {
     return (
       <Alert variant="warning">
         <CircleAlert size={16} />
@@ -124,8 +113,6 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
     ev.preventDefault()
     if (waiting) return
     setRefused('')
-    setChooseErr(!p)
-    if (!p) return document.getElementById('queue-pipeline')?.focus()
     if (!form.check()) return
     setBusy(true)
     const at = new Date(form.when)
@@ -146,81 +133,31 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
     }
   }
 
-  const recent = executions.filter((e) => (name ? e.pipeline_name === name : pipelines.some((x) => x.name === e.pipeline_name))).slice(0, RECENT_RUNS)
-  const problem = refused || (chooseErr && !p ? 'Choose a pipeline.' : form.touched && form.errors.length > 0 ? `Fix first: ${form.errors.map((e) => e.label).join(', ')}.` : '')
+  const problem = refused || (form.touched && form.errors.length > 0 ? `Fix first: ${form.errors.map((e) => e.label).join(', ')}.` : '')
 
   return (
     <form className="queue-run" onSubmit={(ev) => void submit(ev)} noValidate>
-      {from.kind === 'new' && (
-        <div className="form-row">
-          <Field>
-            <FieldLabel htmlFor="queue-pipeline">Pipeline</FieldLabel>
-            <SearchPick
-              id="queue-pipeline"
-              value={name}
-              aria-invalid={chooseErr && !p}
-              onChange={(v) => {
-                if (v === name) return
-                setChosen(v)
-                setCopyId('')
-                form.clearParams()
-              }}
-              options={[{ value: '', label: 'Choose a pipeline…' }, ...pipelines.map((x) => ({ value: x.name, label: `${x.folder}/${x.name}` }))]}
-            />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="queue-copy">
-              Copy from an execution <span className="font-normal text-muted-foreground">optional</span>
-            </FieldLabel>
-            <SearchPick
-              id="queue-copy"
-              value={copyId}
-              aria-describedby="queue-copy-hint"
-              onChange={(v) => {
-                if (v === copyId) return
-                const run = executions.find((x) => x.execution_id === v)
-                setCopyId(v)
-                if (run) setChosen(run.pipeline_name)
-                form.clear()
-              }}
-              options={[
-                { value: '', label: 'Start from the defaults' },
-                ...recent.map((e) => ({
-                  value: e.execution_id,
-                  label: `${name ? '' : `${e.pipeline_name} · `}${shortId(e.execution_id)} · ${dayClock(startedAt(e))} · ${e.state}`,
-                })),
-              ]}
-            />
-            <FieldDescription id="queue-copy-hint">
-              Fills in its parameters and limits. You can change them below.
-            </FieldDescription>
-          </Field>
-        </div>
-      )}
-
-      {p && (
-        <fieldset>
-          <legend className="sr-only">Parameters</legend>
-          <h3 aria-hidden="true">Parameters</h3>
-          {waiting && !queued.error && (
-            <p className="dim" role="status">
-              Reading that run’s parameters…
-            </p>
-          )}
-          {queued.error && (
-            <Alert variant="warning">
-              <CircleAlert size={16} />
-              <AlertDescription>{queued.error}</AlertDescription>
-            </Alert>
-          )}
-          {!queued.waiting && (
-            <>
-              <ParamFields p={p} form={form} />
-              <ExtraParams p={p} form={form} />
-            </>
-          )}
-        </fieldset>
-      )}
+      <fieldset>
+        <legend className="sr-only">Parameters</legend>
+        <h3 aria-hidden="true">Parameters</h3>
+        {waiting && !queued.error && (
+          <p className="dim" role="status">
+            Reading that run’s parameters…
+          </p>
+        )}
+        {queued.error && (
+          <Alert variant="warning">
+            <CircleAlert size={16} />
+            <AlertDescription>{queued.error}</AlertDescription>
+          </Alert>
+        )}
+        {!queued.waiting && (
+          <>
+            <ParamFields p={p} form={form} />
+            <ExtraParams p={p} form={form} />
+          </>
+        )}
+      </fieldset>
       <LimitFields p={p} form={form} />
       <WhenField form={form} />
       <ReasonField form={form} />

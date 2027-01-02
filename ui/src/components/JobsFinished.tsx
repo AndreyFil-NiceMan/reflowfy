@@ -1,52 +1,39 @@
-import { useState } from 'react'
-import type { Counted } from '../api/runs'
-import type { Execution } from '../api/types'
+import { useState, type ReactNode } from 'react'
+import type { Counted, Told } from '../api/runs'
 import { clock, num, rate, short } from '../lib/format'
-import { DAY, MIN, floorTo, isIn, jobsOverTime, nextStep, stepFor, successRate, totalsOf, type Bucket, type Totals, type Window } from '../lib/timeline'
+import { DAY, floorTo, nextStep, stepFor, successRate, type Bucket, type Totals, type Window } from '../lib/timeline'
 import { ChartTip, Facts, Ticks, at, bad, spanText, useWidth } from './chartParts'
+import { DayNotRead } from './DayNotRead'
 import { rangeText, type TimeRange } from './TimeRangeBar'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
 
 const PEAK = 104
 
 /** The jobs every pipeline finished in the range: how many, how well, and when. */
-export function JobsFinished({
-  runs,
-  since,
-  counted,
-  counting,
-  time,
-}: {
-  runs: Execution[]
-  /** Every run created since then is in `runs`. */
-  since: number
-  counted: Counted | null
-  /** The range is still being counted: `counted` is of the one before. */
-  counting: boolean
-  time: TimeRange
-}) {
+export function JobsFinished({ counted: { data: counted, counting, error }, time }: { counted: Told<Counted>; time: TimeRange }) {
   const { window: view, now } = time
   const [from, to] = view
   const [track, width] = useWidth()
-  const [over, setOver] = useState<{ bucket: Bucket; x: number; y: number } | null>(null)
+  const [over, setOver] = useState<{ bucket: Bar; x: number; y: number } | null>(null)
 
   const x = (t: number) => ((t - from) / (to - from)) * width
-  const past = Math.min(to, now) - from
-  const total = counted?.total ?? totalsOf(runs, view, now)
-  const before = counted ? counted.before : past > 0 && since <= from - past + MIN && from - past >= now - time.reach ? totalsOf(runs, [from - past, from], now) : null
+  const total = counted?.total
+  const before = counted?.before
   const compare = before && before.done + before.failed > 0 ? before : null
 
-  const least = stepFor(to - from, Math.min(90, width / 9))
-  const step = counted ? Math.max(counted.step, least) : least
-  const buckets = counted ? gathered(counted.buckets, step).filter((b) => b.at < to && nextStep(b.at, step) > from) : jobsOverTime(runs.filter((e) => isIn(e, view, now)), view, step, now)
+  const step = Math.max(counted?.step ?? 0, stepFor(to - from, Math.min(90, width / 9)))
+  const buckets = (counted ? gathered(counted, step) : []).filter((b) => b.at < to && b.end > from)
   // The parts of a newly picked range that the last count did not reach: not known yet, which is not zero.
   const end = Math.min(to, now)
   const unknown: { side: string; at: Window }[] = []
-  if (counting && counted) {
-    const [first, last] = counted.window
+  if (counting) {
+    const [first, last] = counted?.window ?? [end, end]
     if (from < first) unknown.push({ side: 'before', at: [from, Math.min(first, end)] })
     if (last < end) unknown.push({ side: 'after', at: [Math.max(last, from), end] })
   }
+  // No count yet is a placeholder, and none to be had a dash: never a number of the page's own.
+  const figure = (say: (t: Totals) => ReactNode) => (total ? say(total) : error ? '—' : <Skeleton className="mt-1 h-6 w-16" />)
   const peak = Math.max(1, ...buckets.map((b) => b.done + b.failed))
 
   return (
@@ -55,32 +42,33 @@ export function JobsFinished({
         <CardTitle><h2 id="h-jobs">Jobs finished</h2></CardTitle>
         <CardDescription className="num">{rangeText(time.range).toLowerCase()}, all pipelines</CardDescription>
       </CardHeader>
+      <DayNotRead what="The jobs of this range" error={error} again={counted !== null} />
       <div className="jobs-body" aria-busy={counting}>
         <dl className="jobs-facts num">
           <div>
             <dt>Finished</dt>
-            <dd>{num(total.done + total.failed)}</dd>
-            {compare && <dd>{compared(total, compare, counted ? counted.window[1] - counted.window[0] : past)}</dd>}
+            <dd>{figure((t) => num(t.done + t.failed))}</dd>
+            {counted && compare && <dd>{compared(counted.total, compare, counted.window[1] - counted.window[0])}</dd>}
           </div>
           <div>
             <dt>Succeeded</dt>
-            <dd>{rate(successRate(total))}</dd>
+            <dd>{figure((t) => rate(successRate(t)))}</dd>
             {compare && <dd>was {rate(successRate(compare))}</dd>}
           </div>
           <div>
             <dt>Failed</dt>
-            <dd className={total.failed ? 'fail' : undefined}>{num(total.failed)}</dd>
+            <dd className={total?.failed ? 'fail' : undefined}>{figure((t) => num(t.failed))}</dd>
             {compare && <dd>was {num(compare.failed)}</dd>}
           </div>
           <div>
             <dt>Records out</dt>
-            <dd>{short(total.records)}</dd>
+            <dd>{figure((t) => short(t.records))}</dd>
             {compare && <dd>was {short(compare.records)}</dd>}
           </div>
         </dl>
         <div className="jobs-chart">
           <span className="jobs-peak num">
-            {unknown.length > 0 ? 'counting…' : `peak ${num(Math.round(peak))} per ${spanText(step).replace(/^1 /, '')}`}
+            {unknown.length > 0 ? 'counting…' : counted && `peak ${num(Math.round(peak))} per ${spanText(step).replace(/^1 /, '')}`}
           </span>
           <div className="jobs-bars" ref={track} style={{ height: PEAK }}>
             {unknown.map(({ side, at: [a, b] }) => (
@@ -89,7 +77,7 @@ export function JobsFinished({
             {buckets.map((b) => {
               const jobs = b.done + b.failed
               const left = Math.max(0, x(b.at))
-              const right = Math.min(width, x(Math.min(nextStep(b.at, step), Math.max(now, b.at + 1))))
+              const right = Math.min(width, x(Math.min(b.end, Math.max(now, b.at + 1))))
               if (jobs < 0.05 || right <= 0) return null
               return (
                 <div
@@ -112,23 +100,29 @@ export function JobsFinished({
       {over && (
         <ChartTip x={over.x} y={over.y}>
           <b>
-            {at(over.bucket.at)} – {(step >= DAY ? at : clock)(nextStep(over.bucket.at, step))}
+            {at(over.bucket.at)} – {(step >= DAY ? at : clock)(over.bucket.end)}
           </b>
           <Facts of={[['Jobs finished', num(Math.round(over.bucket.done + over.bucket.failed))], ['Failed', over.bucket.failed >= 0.5 ? bad(over.bucket.failed) : '0']]} />
-          {!counted && <p className="muted">A run's jobs are spread evenly over the time it took.</p>}
+          {counted?.spread && <p className="muted">A run's jobs are spread evenly over the time it took.</p>}
         </ChartTip>
       )}
     </Card>
   )
 }
 
-/** Buckets put together into longer steps. */
-function gathered(parts: Bucket[], step: number): Bucket[] {
-  const out = new Map<number, Bucket>()
-  for (const h of parts) {
-    const start = floorTo(h.at, step)
-    const b = out.get(start) ?? { at: start, done: 0, failed: 0 }
-    out.set(start, { at: start, done: b.done + h.done, failed: b.failed + h.failed })
+interface Bar extends Bucket {
+  end: number
+}
+
+/** Buckets put together into longer steps of the reader's clock, or as far off it as the buckets
+ * are: the history's hours begin at half past in India, and no bar may cut one. */
+function gathered({ buckets, step: counted }: Counted, step: number): Bar[] {
+  const out = new Map<number, Bar>()
+  for (const h of buckets) {
+    const off = h.at - floorTo(h.at, counted)
+    const start = floorTo(h.at - off, step)
+    const b = out.get(start) ?? { at: start + off, end: nextStep(start, step) + off, done: 0, failed: 0 }
+    out.set(start, { ...b, done: b.done + h.done, failed: b.failed + h.failed })
   }
   return [...out.values()]
 }

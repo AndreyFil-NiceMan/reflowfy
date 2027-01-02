@@ -221,7 +221,7 @@ export const LESSONS: Lesson[] = [
       {
         ...page('/dlq'),
         title: 'Queue a run for later',
-        text: 'Pick the pipeline, its parameters and a time. Failed jobs do not land here: this list holds only what someone queued.',
+        text: 'Queue a run opens Pipelines, where the start of a run can be set to Later. Failed jobs do not land here, only what someone queued.',
         target: 'queue-run',
         missing: 'Queue a run is at the top of this page.',
       },

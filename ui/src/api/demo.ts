@@ -3,8 +3,7 @@
 import { scheduleStanding, schedulesOf } from '../lib/pipelines'
 import { isIdOf } from '../lib/format'
 import { isOver } from '../lib/states'
-import { lengthOf } from '../lib/timeline'
-import type { ExecutionFilters, JobFilter } from './executionQuery'
+import { inOrderOf, type ExecutionFilters, type JobFilter } from './executionQuery'
 import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming, uuid } from './mockData'
 import type { FailedRecord, JobCounts, RunCounts } from './schema'
 import type { JobFilters } from './jobQuery'
@@ -394,10 +393,7 @@ function mockPassing(all: Execution[], f: ExecutionFilters, now: number, but?: '
 /** The mock answering as the manager does: the same filters and order (ties by id, in the same
  * direction), then the rows after `before`. */
 export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: number, now: number): Execution[] {
-  const value = (e: Execution) => ({ created_at: Date.parse(e.created_at), pipeline: e.pipeline_name, jobs: e.total_jobs, records_out: e.records_out, duration: lengthOf(e, now) })[f.sort]
-  const compare = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
-  const way = f.order === 'desc' ? -1 : 1
-  const inOrder = (a: Execution, b: Execution) => way * (compare(value(a), value(b)) || compare(a.execution_id, b.execution_id))
+  const inOrder = inOrderOf(f, now)
   // It goes on after that run also when the run no longer passes the filters.
   const last = f.before ? all.find((e) => e.execution_id === f.before) : undefined
   return mockPassing(all, f, now)

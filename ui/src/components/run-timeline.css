@@ -212,11 +212,13 @@
 
 /* Numbers of the range before, until the new one is counted. A quick answer shows no blink. */
 .jobs-facts,
+.errors-wrap,
 .rt-row:not(.rt-axis) .rt-end {
   transition: opacity 0.15s;
 }
 
 .jobs-body[aria-busy='true'] .jobs-facts,
+.errors-wrap[aria-busy='true'],
 .rt[data-counting] .rt-row:not(.rt-axis) .rt-end {
   opacity: 0.4;
   transition-delay: 0.3s;

@@ -82,6 +82,9 @@ class OrdersById(AbstractPipeline[RuntimeParams]):
     dedup_key = "order_id"   # a field, or staticmethod(lambda record, params: ...)
 ```
 
+The field is looked up in the record, then under `data`, where a source puts what it fetched. A
+record without it fails the job, and fails `reflowfy test` and `run_pipeline` too.
+
 A key that leaves a field out means a change to that field is **not** re-sent until the claim
 expires. `dedup_key` with `enable_duplicate_records = True` raises.
 

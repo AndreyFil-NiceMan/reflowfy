@@ -171,6 +171,18 @@ def _closest(name: str, names: List[str]) -> Optional[str]:
     return known if ratio >= _ALIKE else None
 
 
+def _shortened(name: str, settings: List[str]) -> Optional[str]:
+    """The setting that starts with the words of ``name``: ``enable_duplicates`` leaves the last
+    one out of ``enable_duplicate_records``. One word alone (``record``) is the author's own."""
+    words = _words(name)
+    longer = [known for known in settings if _words(known)[: len(words)] == words]
+    return min(longer, key=len, default=None) if len(words) > 1 else None
+
+
+def _words(name: str) -> List[str]:
+    return [word.rstrip("s") for word in name.split("_")]
+
+
 def misspelled_names(cls: type, own: Optional[Mapping[str, Any]] = None) -> Dict[str, str]:
     """Names the author gave ``cls`` that look like a framework one: written -> meant.
 
@@ -192,9 +204,12 @@ def misspelled_names(cls: type, own: Optional[Mapping[str, Any]] = None) -> Dict
         if name.startswith("_") or name in known or name in _NOT_COMPARED:
             continue
         is_hook = isinstance(value, types.FunctionType)
-        candidates = [k for k, hook in known.items() if hook == is_hook and k not in written]
-        meant = _closest(name, candidates)
-        if meant is not None and not _reads(cls, name):
+        same_kind = [k for k, hook in known.items() if hook == is_hook]
+        meant = _closest(name, [k for k in same_kind if k not in written])
+        if meant is None and not is_hook:  # an author's helper method may well be `get_all`
+            # Among all of them: with `record_rate_limit` set, `record_rate` means no other.
+            meant = _shortened(name, same_kind)
+        if meant is not None and meant not in written and not _reads(cls, name):
             found[name] = meant
     return found
 

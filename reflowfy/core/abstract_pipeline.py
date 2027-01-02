@@ -1041,7 +1041,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     # What identifies one record for enable_duplicate_records=False, read from the
     # record as sent (after transformations):
     #   None     = the whole record (default)
-    #   "field"  = that field of the record, e.g. dedup_key = "order_id"
+    #   "field"  = that field of the record, e.g. dedup_key = "order_id" (a dotted path
+    #              works, and "data" need not be written)
     #   callable = fn(record, runtime_params) -> anything JSON-serializable, e.g.
     #              dedup_key = staticmethod(lambda r, p: (p.get("tenant"), r["id"]))
     # Wrap a function set in the class body in staticmethod, or it binds as a method.

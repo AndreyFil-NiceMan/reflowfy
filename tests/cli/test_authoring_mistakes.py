@@ -105,6 +105,19 @@ def test_a_misspelled_setting_stops_test_and_validate(project):
     assert "pipeline 'orders': Orders.ratelimit has no effect" in flat(validated)
 
 
+def test_a_setting_cut_short_stops_test_and_validate(project):
+    """It read as set: the run went on and sent every duplicate."""
+    project.write_pipeline("orders", pipeline("orders", settings="enable_duplicates = False"))
+
+    for command in (["test", "orders", "--no-input", "--dry-run"], ["validate"]):
+        refused = project.cli(*command)
+        assert refused.code == 1, str(refused)
+        assert (
+            "Orders.enable_duplicates has no effect; did you mean enable_duplicate_records?"
+            in flat(refused)
+        )
+
+
 def test_a_name_of_the_authors_own_is_left_alone(project):
     settings = "_ratelimit = 5; batch_url = 'x'; max_rate_limit = 9"
     project.write_pipeline("orders", pipeline("orders", settings=settings))

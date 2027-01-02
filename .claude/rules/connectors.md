@@ -109,6 +109,10 @@ had sent the records before it).
 (`dispatcher.py`) keeps aiokafka's 1: a job it loses is sent again after the dispatch lease. `send`
 reports the failure of a message already handed over before that of one that found no room behind it.
 
+**Kafka lag check**: `lag_health_check_enabled=True` without `consumer_group_id` is a `ValueError`; a
+group without the flag is one warning per process (`kafka_lag_not_checked`), not an error: an author
+may switch the check off and keep the group.
+
 **Kafka value, key, headers.** `value_field="data"` sends `record["data"]` as the message
 value. `key=` sets the
 message key per record: a template (`"{customer_id}"`) or a function `record -> str | bytes |

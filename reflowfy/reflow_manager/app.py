@@ -571,11 +571,17 @@ def _check_history_synced(
             waiting,
             extra={"event": "analytics_retry_waiting_for_sync", "jobs_waiting": waiting},
         )
+        then = (
+            "not synced, and will not be until CLICKHOUSE_URL reaches one shard (see "
+            "`reflowfy analytics status`); mend that"
+            if analytics_sync.address_split(manager.db)
+            else "not synced yet; try again in a moment"
+        )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                f"History of {waiting} failed job(s) is not synced yet; try again in a "
-                "moment, or retry with force=true to leave them out of history"
+                f"History of {waiting} failed job(s) is {then}, "
+                "or retry with force=true to leave them out of history"
             ),
         )
     logger.warning(

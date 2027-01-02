@@ -3,6 +3,7 @@
 whose token it has seen, as the real tables do within their dedup window."""
 
 import re
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -32,8 +33,29 @@ def _when(bound: str) -> datetime:
     return datetime.strptime(bound, "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=timezone.utc)
 
 
+@dataclass
+class Server:
+    """One ClickHouse server behind the address. Its ``executions`` table is the fake's own,
+    or as ``engine`` says ("": it has none)."""
+
+    uuid: str
+    macros: Dict[str, str] = field(default_factory=dict[str, str])
+    engine: Optional[str] = None
+    table_uuid: str = "t1"
+
+
+_WHICH = re.compile(
+    r"SELECT toString\(serverUUID\(\)\), hostName\(\), \(SELECT any\(engine_full\) .*'executions'\), "
+    r"\(SELECT any\(toString\(uuid\)\) .*'executions'\)"
+)
+_GET_MACRO = re.compile(r"getMacro\('(\w+)'\)")
+
+
 class FakeClickHouse:
     def __init__(self, version: str = "25.8.1") -> None:
+        #: What new connections reach, in turn.
+        self.servers: List[Server] = [Server("s1")]
+        self.connections = 0
         self.version = version
         self.commands: List[str] = []
         self.tables: Dict[str, Tuple[str, str]] = {}  # name -> (engine, engine_full)
@@ -75,6 +97,12 @@ class FakeClickHouse:
     def query_rows(self, sql: str, parameters: Dict[str, Any]) -> List[Tuple[Any, ...]]:
         if self.fail_queries is not None:
             raise self.fail_queries
+        if _WHICH.match(sql):
+            server = self.servers[self.connections % len(self.servers)]
+            own = self.tables.get("executions", ("", ""))[1]
+            engine = own if server.engine is None else server.engine
+            macros = [server.macros[name] for name in _GET_MACRO.findall(sql)]
+            return [(server.uuid, f"host-{server.uuid}", engine, server.table_uuid, *macros)]
         if sql == "SELECT version()":
             return [(self.version,)]
         if "FROM system.tables" in sql:
@@ -119,6 +147,9 @@ class FakeClickHouse:
         if self.fail_after_insert is not None:
             error, self.fail_after_insert = self.fail_after_insert, None
             raise error
+
+    def reconnect(self) -> None:
+        self.connections += 1
 
     def close(self) -> None:
         self.closed += 1

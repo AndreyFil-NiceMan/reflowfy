@@ -76,3 +76,15 @@ class E2ERecordDedupPipeline(AbstractPipeline[RecordDedupParams]):
             body={"records": records},
             dedup_identity={"url": MOCK_HTTP_URL},
         )
+
+
+class E2EDedupUnderDataPipeline(E2ERecordDedupPipeline):
+    """The same overlap, with the key's field under ``data`` as a source returns it."""
+
+    name = "e2e_dedup_under_data"
+    dedup_key = "key"
+
+    def define_jobs(self, runtime_params: RecordDedupParams) -> Iterable[Any]:
+        run = runtime_params.get("run", "r")
+        for ids in (range(1, 5), range(3, 7)):
+            yield job([{"id": i, "run": run, "data": {"key": f"{run}-{i}"}} for i in ids])

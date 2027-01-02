@@ -1,4 +1,4 @@
-import { expect, open, pick, test, titled, toast } from '../fixtures'
+import { expect, open, openFolders, pick, test, titled, toast } from '../fixtures'
 
 test('pauses a schedule with a reason and resumes it', async ({ page }) => {
   await open(page, '/schedules')
@@ -58,51 +58,41 @@ test('runs a queued DLQ job now, cancels another and finds both in the archive',
   await expect(rows).toHaveCount(3)
 })
 
-test('queues a new DLQ run from the form', async ({ page }) => {
+test('queues a new DLQ run: the DLQ leads to Pipelines, and the run back to the DLQ', async ({ page }) => {
   await open(page, '/dlq')
-  await page.getByRole('button', { name: /Queue a run/ }).first().click()
-  const panel = page.getByRole('dialog', { name: 'Queue a run for later' })
-  const queue = panel.getByRole('button', { name: 'Queue run' })
-  await queue.click()
-  await expect(panel.getByRole('alert')).toHaveText('Choose a pipeline.')
-  await pick(page, panel.getByLabel('Pipeline'), 'customer_sync')
-  await queue.click()
-  await expect(panel.getByRole('alert')).toHaveText('Fix first: tenant.')
-  await expect(panel.getByLabel(/^tenant/)).toBeFocused()
+  await page.getByRole('link', { name: 'Queue a run' }).first().click()
+  await titled(page, 'Pipelines')
+  await openFolders(page)
+  await page.getByRole('link', { name: 'Run customer_sync' }).click()
+  const panel = page.getByRole('dialog', { name: 'Run customer_sync' })
   await pick(page, panel.getByLabel(/^tenant/), 'apac')
+  await panel.getByRole('button', { name: 'Next: when and how' }).click()
+  await panel.getByRole('button', { name: 'Later' }).click()
   await panel.getByLabel(/^Job rate limit/).fill('0')
+  await panel.getByRole('button', { name: 'Next: check and start' }).click()
   await panel.getByLabel(/^Reason/).fill('APAC contacts')
-  await queue.click()
-  await expect(toast(page)).toContainText('customer_sync queued for')
+  await panel.getByRole('button', { name: 'Queue run' }).click()
   await expect(panel).toBeHidden()
+  await toast(page).getByRole('link', { name: 'Open DLQ' }).click()
   await expect(page.getByRole('row', { name: /APAC contacts/ })).toContainText('No limit on jobs')
 })
 
 test('keeps the buttons of a run with a long parameter in sight', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
-  await open(page, '/dlq')
-  await page.getByRole('button', { name: /Queue a run/ }).first().click()
-  const panel = page.getByRole('dialog', { name: 'Queue a run for later' })
-  await pick(page, panel.getByLabel('Pipeline'), 'orders_to_kafka')
+  await open(page, '/pipelines/orders_to_kafka/run')
+  const panel = page.getByRole('dialog', { name: 'Run orders_to_kafka' })
   await panel.getByLabel(/^since/).fill('2026-07-01')
   await panel.getByLabel(/^docs_per_job/).fill('7'.repeat(600))
+  await panel.getByRole('button', { name: 'Next: when and how' }).click()
+  await panel.getByRole('button', { name: 'Later' }).click()
+  await panel.getByRole('button', { name: 'Next: check and start' }).click()
   await panel.getByLabel(/^Reason/).fill('a long one')
   await panel.getByRole('button', { name: 'Queue run' }).click()
+  await toast(page).getByRole('link', { name: 'Open DLQ' }).click()
   const row = page.getByRole('row', { name: /a long one/ })
   await expect(row.getByRole('button', { name: 'Cancel…' })).toBeInViewport({ ratio: 1 })
   await row.getByRole('button', { name: /docs_per_job/ }).click()
   await expect(page.getByRole('dialog', { name: 'docs_per_job' })).toContainText('7'.repeat(600))
-})
-
-test('fills a DLQ run in from an execution', async ({ page }) => {
-  await open(page, '/dlq')
-  await page.getByRole('button', { name: /Queue a run/ }).first().click()
-  const panel = page.getByRole('dialog', { name: 'Queue a run for later' })
-  await pick(page, panel.getByLabel('Pipeline'), 'returns_backfill')
-  await panel.getByLabel(/^Copy from an execution/).click()
-  await page.getByRole('option').nth(1).click()
-  await expect(panel.getByLabel(/^from_day/)).toHaveValue('2026-07-01')
-  await expect(panel.getByLabel(/^Record rate limit/)).toHaveValue('90000')
 })
 
 test('queues an archived DLQ run again', async ({ page }) => {

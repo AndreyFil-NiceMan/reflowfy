@@ -1,0 +1,27 @@
+feature = "The run history counts a job once, by how it ended last"
+no_plan = "a bug fix: a job retried by hand was counted again each time it ended"
+
+[[cover]]
+what = """GET /analytics/overview, /analytics/pipelines and a pipeline's time series count a job once: by
+its latest ending, in the hour of that ending, with the records of that ending, as GET /stats/timeline
+counts it in Postgres. A job that ended again after the range is not in the range. The failed_jobs of an
+error type are counted the same, so they add up to the failures beside them. Durations stay of every
+ending."""
+crosses = "services"
+source = ["reflowfy/analytics/queries.py", "reflowfy/contracts/analytics.py"]
+unit = [
+    "tests/unit/test_analytics_queries.py::TestOverview::test_hours_and_totals_by_outcome",
+    "tests/unit/test_analytics_queries.py::TestTimeseries::test_a_count_takes_off_the_endings_of_a_job_that_ended_again",
+    "tests/unit/test_analytics_queries.py::TestTimeseries::test_an_hour_or_more_reads_the_rollup",
+]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestAJobThatEndedAgain::test_a_job_that_ended_again_is_counted_by_its_last_ending",
+    "tests/e2e/test_analytics_api.py::TestARetriedFailure::test_a_job_that_failed_with_two_types_counts_under_its_last",
+    "tests/e2e/test_analytics_api.py::TestAJobRetriedByItsPipeline::test_what_a_row_keeps_of_its_failures_is_counted_once",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_analytics_api.py::test_a_job_that_two_workers_failed_differently_counts_under_its_last_error",
+]
+
+[cover.observability]
+none = "what an answer reads from rows already stored: no new outcome or decision"
