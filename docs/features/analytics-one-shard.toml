@@ -19,7 +19,8 @@ unit = [
     "tests/unit/test_analytics_schema.py::TestClient::test_a_refused_connect_keeps_no_connections",
     "tests/unit/test_analytics_schema.py::TestClient::test_reconnect_opens_a_new_connection_and_close_keeps_none",
 ]
-e2e = ["tests/e2e/cli/test_analytics_cli.py::test_init_makes_a_database_status_calls_ready"]
+e2e = ["tests/e2e/cli/test_analytics_cli.py::test_an_address_that_reaches_two_servers_is_refused"]
+e2e_exempt = { "reflowfy/analytics/one_shard.py:93-94" = "a Keeper path needs a ClickHouse cluster with Keeper (CLICKHOUSE_CLUSTER), which the e2e stack does not have; unit-tested (test_two_shards_are_split)", "reflowfy/analytics/one_shard.py:109" = "a Keeper path needs a ClickHouse cluster with Keeper (CLICKHOUSE_CLUSTER), which the e2e stack does not have; unit-tested (test_two_shards_are_split)" }
 
 [cover.observability]
 none = "It answers its two callers, which log what it found (below)."
@@ -41,7 +42,7 @@ unit = [
     "tests/unit/test_manager_app_routes.py::test_retry_failed_says_when_waiting_cannot_help",
     "tests/unit/test_analytics_sync.py::TestASplitAddress::test_a_look_that_could_not_finish_stops_nothing",
 ]
-e2e = ["tests/e2e/test_analytics_history.py::test_a_runs_history_matches_postgres"]
+e2e = ["tests/e2e/test_split_history.py::test_nothing_is_copied_to_an_address_that_reaches_two_servers"]
 
 [cover.observability]
 logs = ["analytics_split_unchecked"]
@@ -55,7 +56,7 @@ unit = [
     "tests/unit/test_cli_analytics.py::test_an_address_that_reaches_two_servers_is_not_ready",
     "tests/unit/test_cli_analytics.py::test_status_says_when_the_address_could_not_be_checked",
 ]
-e2e = ["tests/e2e/cli/test_analytics_cli.py::test_init_makes_a_database_status_calls_ready"]
+e2e = ["tests/e2e/cli/test_analytics_cli.py::test_an_address_that_reaches_two_servers_is_refused"]
 
 [cover.observability]
 logs = ["analytics_address_split"]
