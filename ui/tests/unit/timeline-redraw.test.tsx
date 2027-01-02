@@ -100,9 +100,12 @@ it('lays out the rows off the screen once, where a zoom stops, not at each step 
   act(() => tell.get(row('billing'))!([{ isIntersecting: false }]))
   await act(() => new Promise((done) => setTimeout(done, 400)))
   laidOut.length = 0
+  // The zoom stops when this clock says so: on a slow machine the real one ran out between two steps.
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
   for (let i = 0; i < 5; i++) fireEvent.wheel(plot(), { deltaY: -20, ctrlKey: true, clientX: 600 })
   expect(laidOut).toEqual(Array(5).fill('orders_sync'))
-  await waitFor(() => expect(left('billing')).toBe(left('orders_sync')))
+  act(() => void vi.advanceTimersByTime(400))
+  expect(left('billing')).toBe(left('orders_sync'))
   expect(laidOut.filter((name) => name === 'billing')).toHaveLength(1)
   // Scrolled to while the range moves, it is drawn as it should be at once.
   fireEvent.wheel(plot(), { deltaY: -20, ctrlKey: true, clientX: 600 })

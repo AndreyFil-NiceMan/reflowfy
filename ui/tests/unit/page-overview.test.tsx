@@ -352,8 +352,9 @@ describe('Overview live', () => {
     await user.click(range())
     await user.click(button('Last 24 hours'))
     await waitFor(() => expect(api.sent('GET', /^\/stats\/timeline$/).at(-1)!.query.step).toBe('300'))
-    await waitFor(() => expect(jobs()).toHaveTextContent('5,000'))
-    expect(jobs()).not.toHaveTextContent('before')
+    // Both ranges have 5,000 jobs: the new answer is there once the old one's comparison is gone.
+    await waitFor(() => expect(jobs()).not.toHaveTextContent('before'))
+    expect(jobs()).toHaveTextContent('5,000')
   })
 
   it('asks once where a zoom with the wheel stops, for the runs and jobs under way there', async () => {
