@@ -36,9 +36,7 @@ from tests.e2e.test_pipelines.each_record import each_record
 MOCK_BASE = os.getenv("MOCK_HTTP_URL", "http://reflofy-e2e-mock-http:8091/webhook").rsplit(
     "/webhook", 1
 )[0]
-SQL_URL = os.getenv(
-    "SQL_CONNECTION_URL", "postgresql://reflowfy:reflowfy@postgres:5432/reflowfy"
-)
+SQL_URL = os.getenv("SQL_CONNECTION_URL", "postgresql://reflowfy:reflowfy@postgres:5432/reflowfy")
 FAST_RETRY = RetryConfig(max_attempts=3, min_wait_seconds=0.1, max_wait_seconds=10, multiplier=1)
 NO_RETRY = RetryConfig(max_attempts=1)
 

@@ -45,7 +45,9 @@ def e2e_auth_flatten(records: Records, runtime_params: AuthoringParams) -> Recor
 
 
 @transformation(per_record=True)
-def e2e_auth_each(record: Record, runtime_params: AuthoringParams) -> Union[Record, List[Record], None]:
+def e2e_auth_each(
+    record: Record, runtime_params: AuthoringParams
+) -> Union[Record, List[Record], None]:
     """Plain per-record ``def``: every return the contract allows."""
     if record["id"] % 5 == 0:
         raise SkipRecord("multiple of five")
