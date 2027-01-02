@@ -10,6 +10,7 @@ history the manager syncs into ``reflowfy`` is left alone.
 - `--print-sql` prints the statements and connects to nothing;
 - `CLICKHOUSE_CLUSTER`, set where the scaffolded `.env` lists it, makes them `ON CLUSTER`;
 - a table that would keep a retried batch twice is named and `status` exits 1;
+- an address that reaches two servers with tables of their own is exit 1, naming both;
 - an unreachable server is exit 1, settings that cannot work (a URL that is not ClickHouse's
   HTTP interface, a count that is not one) exit 2 naming the variable.
 """
@@ -22,6 +23,7 @@ import pytest
 from tests.cli.conftest import Project
 from tests.e2e.clickhouse_history import CLICKHOUSE_PASSWORD, CLICKHOUSE_URL, query
 from tests.e2e.cli.conftest import live_env
+from tests.e2e.two_clickhouses import split_address
 
 
 @pytest.fixture
@@ -55,6 +57,25 @@ def test_init_makes_a_database_status_calls_ready(project: Project, database: st
     ready = project.cli("analytics", "status", env=_env(database))
     assert ready.code == 0 and "Ready" in ready.text, str(ready)
     assert "kept 30 days" in ready.text
+
+
+def test_an_address_that_reaches_two_servers_is_refused(project: Project, database: str) -> None:
+    with split_address() as (balancer, servers):
+        split = _env(database, CLICKHOUSE_URL=balancer.url)
+        for url in servers:
+            made = project.cli("analytics", "init", env=_env(database, CLICKHOUSE_URL=url))
+            assert made.code == 0, str(made)
+        for command in ("init", "status"):
+            refused = project.cli("analytics", command, env=split)
+            assert refused.code == 1, str(refused)
+            assert "servers that do not hold the same rows" in refused.text
+            assert CLICKHOUSE_PASSWORD not in refused.text.split()
+
+        # What could not be checked is said, and is no reason to fail.
+        balancer.restart(servers[:1], refused=range(3, 6))
+        unchecked = project.cli("analytics", "status", env=split)
+        assert unchecked.code == 0, str(unchecked)
+        assert "could not check that CLICKHOUSE_URL reaches one shard" in unchecked.text
 
 
 def test_a_changed_retention_is_marked_then_moved(project: Project, database: str) -> None:

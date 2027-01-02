@@ -688,6 +688,28 @@ test.describe('live', () => {
     await expect.poll(() => api.sent('GET', /^\/schedules$/).length).toBeGreaterThan(catalog)
   })
 
+  for (const [name, sort, before, after] of [
+    ['records', 'records_out', { records_out: 44 }, { records_out: 50 }],
+    ['jobs', 'jobs', { total_jobs: 44 }, { total_jobs: 50 }],
+    ['time', 'duration', { state: 'completed', started_at: ago(9), completed_at: ago(5) }, { state: 'running', started_at: ago(9), completed_at: null }],
+  ] as const) {
+    test(`sorted by ${name}, a run that is pushed takes its place at once`, async ({ page, api, server }) => {
+      const other = { records_out: 49, total_jobs: 49, started_at: ago(30), completed_at: ago(23) }
+      api.db.executions = [execution({ execution_id: 'e-moves', pipeline_name: 'moves', ...before }), execution({ execution_id: 'e-stays', pipeline_name: 'stays', state: 'completed', ...other })]
+      await open(page, `/executions?sort=${sort}`, server)
+      await expect(rows(page).first()).toContainText('stays')
+      await expect(rows(page).nth(1)).toContainText('moves')
+      const stream = await list(api)
+      // The page itself is not read again meanwhile.
+      const release = server.hold('GET', /^\/executions\/page$/)
+      Object.assign(api.db.executions[0], after)
+      stream.send('executions', [api.db.executions[0]])
+      await expect(rows(page).first()).toContainText('moves')
+      await expect(rows(page)).toHaveCount(2)
+      release()
+    })
+  }
+
   test('while nothing is pushed the page is not read over and over', async ({ page, api, server }) => {
     await page.clock.install()
     await open(page, '/executions', server)

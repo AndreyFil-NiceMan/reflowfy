@@ -60,7 +60,7 @@ test.describe('The overview', () => {
     await expect(fact(page, 'A run takes')).toHaveText([/^3m? ?/, 'typical of the last 3'])
     await expect(fact(page, 'Next run')).toHaveText([/^in 3 h/, 'daily at 02:00 UTC'])
     // Without history nothing is known of how many succeeded.
-    await expect(fact(page, /^Succeeded/)).toHaveCount(0)
+    await expect(fact(page, /succeeded/i)).toHaveCount(0)
 
     api.db.executions = api.db.executions.slice(0, 1)
     api.db.schedules[0].paused = true
@@ -246,12 +246,26 @@ test.describe('Its runs', () => {
       await route.fulfill({ status: 502, contentType: 'application/json', body: '{"detail":"The manager is unavailable"}' })
     })
     await open(page, '/pipelines/orders_sync', server)
-    await expect(fact(page, 'Last run')).toHaveText(['5 min ago', 'Reading'])
+    await expect(fact(page, 'Last run')).toHaveText(['5 min ago', /^Manual/])
     await expect(fact(page, 'A run takes').first()).toHaveText('—')
     await expect(section(page, 'Recent runs').getByRole('table')).toHaveCount(0)
     answer()
     await expect(section(page, 'Recent runs').getByRole('alert')).toHaveText('The runs could not be read: The manager is unavailable')
     await expect(page.getByRole('dialog', { name: 'orders_sync' })).not.toContainText('Never run')
+  })
+
+  test('the last one is the one the list and the header name, also while the panel cannot read its own', async ({ page, api, server }) => {
+    await page.clock.install()
+    api.db.executions = [execution({ execution_id: 'e-bad', state: 'failed', jobs_failed: 1, created_at: ago(56), completed_at: ago(55) })]
+    await open(page, '/pipelines/orders_sync', server)
+    await expect(page.locator('[data-slot=alert]')).toContainText('1 job failed in the last run')
+    await expect(section(page, 'Recent runs').getByRole('row')).toHaveCount(2)
+    await page.route(/\/executions\/page\?.*pipeline=/, (route) => route.fulfill({ status: 503, contentType: 'application/json', body: '{"detail":"The manager is unavailable"}' }))
+    api.db.executions.unshift(execution({ execution_id: 'e-good', state: 'completed', created_at: ago(2), completed_at: ago(1) }))
+    await page.clock.runFor(31_000)
+    await expect(header(page)).toContainText('Completed')
+    await expect(fact(page, 'Last run').first()).toHaveText(/^[23] min ago$/)
+    await expect(page.locator('[data-slot=alert]')).toHaveCount(0)
   })
 
   test('of one that never ran are not said to be none before the answer, nor when it fails', async ({ page, api, server }) => {
@@ -511,10 +525,39 @@ test.describe('Its performance', () => {
     await open(page, '/pipelines/orders_sync?tab=performance', server)
     await expect(section(page, 'Top errors').getByRole('listitem')).toHaveCount(4)
     await expect(section(page, 'Top errors').getByRole('listitem').first()).toContainText('KeyError9 jobs')
+    await expect(section(page, 'Top errors')).toContainText('1 more type, 1 job')
+    // That count is not on the Errors page, which lists types whose jobs all went well later too.
+    await expect(section(page, 'Top errors').getByRole('link')).toHaveText(['All errors'])
     await open(page, '/pipelines/enrich_users?tab=performance', server)
     await expect(section(page, 'Slowest steps')).toContainText('No job ran a step in this range.')
     await expect(section(page, 'Jobs ended per day')).toContainText('0 jobs · 0 failed')
     await expect(section(page, 'Top errors')).toContainText('No failed job in this range.')
+  })
+
+  test('is read again while it is open, and keeps what it has when that fails', async ({ page, api, server }) => {
+    await page.clock.install()
+    const failed = (n: number) => {
+      api.db.history = history({ points: { jobs: [{ at: at(day), value: 300 }], failures: [{ at: at(day), value: n }] }, errors: { orders_sync: [errorHistory({ failures: n, failed_jobs: n })] } })
+    }
+    failed(212)
+    await open(page, '/pipelines/orders_sync?tab=performance', server)
+    await expect(section(page, 'Jobs ended per day')).toContainText('300 jobs · 212 failed')
+    await expect(section(page, 'Top errors').getByRole('listitem')).toContainText('212 jobs')
+    failed(252)
+    await page.clock.runFor(61_000)
+    await expect(section(page, 'Jobs ended per day')).toContainText('300 jobs · 252 failed')
+    await expect(section(page, 'Top errors').getByRole('listitem')).toContainText('252 jobs')
+    // A day is read as often as the lists are.
+    await range(page, '24 h').click()
+    await expect(section(page, 'Jobs ended per hour')).toBeVisible()
+    failed(260)
+    await page.clock.runFor(16_000)
+    await expect(section(page, 'Top errors').getByRole('listitem')).toContainText('260 jobs')
+
+    api.fail('GET', /\/steps$/, 503, { detail: 'ClickHouse did not answer' })
+    await page.clock.runFor(16_000)
+    await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('The history could not be read again: ClickHouse did not answer')
+    await expect(section(page, 'Top errors').getByRole('listitem')).toContainText('260 jobs')
   })
 
   test('says when the history does not answer', async ({ page, api, server }) => {
@@ -536,7 +579,7 @@ test.describe('Its performance', () => {
     await expect(range(page, '7 days')).toBeDisabled()
     await expect(range(page, '7 days')).toHaveAttribute('title', 'This deployment keeps 1 day of history')
     await tab(page, /^Overview/).click()
-    await expect(fact(page, 'Succeeded, 24 h')).toHaveText(['66.6%', '3 runs'])
+    await expect(fact(page, 'Runs succeeded, 24 h')).toHaveText(['66.6%', '3 runs'])
   })
 
   test('has no success rate in the overview when that cannot be read', async ({ page, api, server }) => {
@@ -544,17 +587,17 @@ test.describe('Its performance', () => {
     api.fail('GET', /^\/analytics\/pipelines$/, 503, { detail: 'ClickHouse did not answer' })
     const answer = server.hold('GET', /^\/analytics\/pipelines$/)
     await open(page, '/pipelines/orders_sync', server)
-    await expect(fact(page, 'Succeeded, 7 days')).toHaveText(['—', 'Reading'])
+    await expect(fact(page, 'Runs succeeded, 7 days')).toHaveText(['—', 'Reading'])
     answer()
-    await expect(fact(page, 'Succeeded, 7 days')).toHaveText(['—', 'Could not be read'])
+    await expect(fact(page, 'Runs succeeded, 7 days')).toHaveText(['—', 'Could not be read'])
   })
 
   test('has none either while no run of it finished', async ({ page, api, server }) => {
     api.db.history = history({ pipelines: [pipelineHistory('orders_sync', { runs: 0, runs_by_state: {}, success_rate: null })] })
     await open(page, '/pipelines/orders_sync', server)
-    await expect(fact(page, 'Succeeded, 7 days')).toHaveText(['—', '0 runs'])
+    await expect(fact(page, 'Runs succeeded, 7 days')).toHaveText(['—', '0 runs'])
     // One the history has never heard of.
     await open(page, '/pipelines/enrich_users', server)
-    await expect(fact(page, 'Succeeded, 7 days')).toHaveText(['—', 'No finished run'])
+    await expect(fact(page, 'Runs succeeded, 7 days')).toHaveText(['—', 'No finished run'])
   })
 })

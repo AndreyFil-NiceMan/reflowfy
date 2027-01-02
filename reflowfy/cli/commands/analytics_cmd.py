@@ -13,6 +13,7 @@ from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability.logging import get_logger
 
 if TYPE_CHECKING:
+    from reflowfy.analytics.one_shard import Look
     from reflowfy.analytics.client import HistoryClient
     from reflowfy.analytics.settings import AnalyticsSettings
 
@@ -89,6 +90,21 @@ def _session(settings: "AnalyticsSettings") -> Generator["HistoryClient", None, 
         client.close()
 
 
+def _say_split(found: "Look") -> None:
+    """What the look at CLICKHOUSE_URL found, when it is not that all is well."""
+    if found.split_over:
+        console.print(f"[red]✗ {escape(found.problem())}[/red]", soft_wrap=True)
+        logger.warning(
+            "CLICKHOUSE_URL reaches servers that do not hold the same rows",
+            extra={"event": "analytics_address_split", "servers": found.split_over},
+        )
+    elif found.error:
+        console.print(
+            "[yellow]! could not check that CLICKHOUSE_URL reaches one shard "
+            f"({escape(found.error)})[/yellow]"
+        )
+
+
 @analytics_app.command("init")
 def init_command(
     print_sql: bool = typer.Option(
@@ -96,7 +112,7 @@ def init_command(
     ),
 ) -> None:
     """Create the history database and tables, or bring them up to date. Safe to run again."""
-    from reflowfy.analytics import schema
+    from reflowfy.analytics import one_shard, schema
 
     settings = _settings()
     if print_sql:
@@ -104,6 +120,7 @@ def init_command(
         return
     with _session(settings) as client:
         result = schema.init(client, settings)
+        address = one_shard.look(client, settings, one_shard.CONNECTIONS)
     if result.applied:
         console.print(f"[green]✓[/green] Applied version(s) {result.applied}")
     else:
@@ -120,15 +137,20 @@ def init_command(
             "telemetry": settings.telemetry,
         },
     )
+    _say_split(address)
+    if address.split_over:
+        raise typer.Exit(1)
 
 
 @analytics_app.command("status")
 def status_command() -> None:
-    """Check the history tables: exit 1 unless they are all there and deduplicate."""
-    from reflowfy.analytics import schema
+    """Check the history tables: exit 1 unless they are all there and deduplicate, and
+    CLICKHOUSE_URL reaches one shard."""
+    from reflowfy.analytics import one_shard, schema
 
     settings = _settings()
     with _session(settings) as client:
+        address = one_shard.look(client, settings, one_shard.CONNECTIONS)
         found = schema.status(client, settings)
     console.print(
         f"ClickHouse {escape(found.server_version)}, database {escape(settings.database)}"
@@ -150,6 +172,9 @@ def status_command() -> None:
         )
         mark = "[green]✓[/green]" if days == wanted else "[yellow]![/yellow]"
         console.print(f"{mark} {escape(table)}: kept {days} days")
+    _say_split(address)
+    if address.split_over:  # what is missing may be another server's: init comes after the mend
+        raise typer.Exit(1)
     if not found.ready or found.missing_telemetry:
         console.print("Run `reflowfy analytics init`")
         raise typer.Exit(1)

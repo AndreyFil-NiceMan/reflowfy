@@ -14,7 +14,7 @@ import { DayNotRead } from '../components/DayNotRead'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel, useLevelKnown } from '../components/levels'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, num, plural } from '../lib/format'
-import { rangeAllowed, RANGE_HOURS, type RangeKey } from '../lib/range'
+import { rangeAllowed, RANGE_HOURS, rereadAfter, type RangeKey } from '../lib/range'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge, badgeVariants } from '@/components/ui/badge'
@@ -76,8 +76,7 @@ export function Errors() {
     () => historyRead.errors(effective, maxDays, pipeline),
     () => errorsExplorer(executions, effective).filter((r) => !pipeline || r.pipelines.includes(pipeline)),
     history,
-    // While the page is open it goes on: a day as often as the rest of the console, more rarely.
-    () => (effective === '24h' ? 15_000 : 60_000),
+    () => rereadAfter(effective),
   )
   // Without it, the last 24 hours: null until the manager has answered.
   const lastDay = useMemo(() => {
@@ -184,17 +183,16 @@ export function Errors() {
                     <TableCell className="num">
                       <span>last {ago(r.last_seen, now)}</span>
                       <span className="sub">
-                        first {ago(r.first_seen, now)} ·{' '}
-                        {/* Executions filters by failed jobs, not by the type of their error, and its range is of when
-                            a run started: one from before this range can have failed in it, so no range is set. */}
-                        {r.failed_jobs === 0 ? (
-                          plural(r.affected_runs, 'run')
-                        ) : (
-                          <Link className="font-medium text-link hover:underline" title="All runs of these pipelines with failed jobs" to={`/executions?${new URLSearchParams([...r.pipelines.map((p) => ['pipeline', p]), ['jobs', 'failed']])}`}>
-                            {plural(r.affected_runs, 'run')}
-                          </Link>
-                        )}
+                        first {ago(r.first_seen, now)} · {plural(r.affected_runs, 'run')}
                       </span>
+                      {/* Executions filters by failed jobs, not by the type of their error, and its range is of when
+                          a run started: one from before this range can have failed in it, so no range is set. Its
+                          list is longer than the number above, which the link must not promise. */}
+                      {r.failed_jobs > 0 && (
+                        <Link className="text-xs font-medium text-link hover:underline" title="Of these pipelines, with any error, at any time" to={`/executions?${new URLSearchParams([...r.pipelines.map((p) => ['pipeline', p]), ['jobs', 'failed']])}`}>
+                          All runs with failed jobs
+                        </Link>
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       {r.sample && (
