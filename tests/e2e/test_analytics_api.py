@@ -803,6 +803,8 @@ class TestAJobThatEndedAgain:
             assert points("jobs") == {first: 1, third: 1, fourth: 1}
             assert points("failures") == {third: 1}
             assert points("records_out") == {first: 10, third: 2, fourth: 7}
+            # the time jobs took is of every ending, also of one that was retried
+            assert points("p95_duration") == {at(hour, past): 5 for hour in range(5)}
 
 
 def _pages(api: httpx.Client, path: str, **params: Any) -> List[Dict[str, Any]]:

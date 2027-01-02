@@ -304,7 +304,8 @@ def test_cancelled_jobs_are_not_jobs_that_succeeded():
                 return []
             counts = {"cancelled": 200, "completed": 114, "failed": 9}
             return [
-                {"hour": hour, "outcome": o, "jobs": n, "records_out": 0} for o, n in counts.items()
+                {"of_hour": True, "hour": hour, "outcome": o, "jobs": n, "records_out": 0}
+                for o, n in counts.items()
             ]
 
     history = History()
