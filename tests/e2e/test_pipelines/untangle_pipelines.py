@@ -347,7 +347,8 @@ class UntangleOverlap(AbstractPipeline[OverlapParams]):
         if records and all(record["data"]["id"] > 3 for record in records):
             return untangle_leftovers
         hold = 10 if runtime_params.get("how") == "hold" else 0
-        return each_record(HeldItems(f"/items/{runtime_params.get('run')}/{{data.id}}", hold))
+        # Not a decorated one: for that the hook is not asked again after duplicates were dropped.
+        return HeldItems(f"/items/{runtime_params.get('run')}/{{data.id}}", hold).for_each_record()
 
 
 class UntangleSlowPark(AbstractPipeline[ParkedParams]):

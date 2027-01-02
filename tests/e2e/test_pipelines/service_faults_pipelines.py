@@ -388,6 +388,8 @@ class E2EServiceParked(PushPipeline[ServiceParams]):
         if how == "refused":  # the record whose first tries the server refuses says how many
             asked = {"fail_first": "{refusals}"}
             return each_record(_to(runtime_params, "{id}", method="PUT", params=asked))
+        if how == "urgent":  # asked again after duplicates were dropped: not so for a decorated one
+            return _to(runtime_params, "{id}", method="PUT").for_each_record()
         return each_record(_to(runtime_params, "{id}", method="PUT"))
 
 
