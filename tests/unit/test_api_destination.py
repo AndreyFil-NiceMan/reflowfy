@@ -593,6 +593,8 @@ class TestPerRecord:
         assert place(lambda r: r["x"], record) == place(lambda r: r["x"], {"x": 1, "z": 9})
         assert place(lambda r: {"a": 1, "b": 2}, 0) == place(lambda r: {"b": 2, "a": 1}, 0)
         assert place(lambda r: b"1", 0) == place(lambda r: b"1", 1)
+        # No body, JSON and text are three requests, also when the bytes are the same.
+        assert len({place(lambda r: r, body) for body in (None, "null", 1, "1", {}, "{}")}) == 6
         # Keys that cannot be sorted together are sent, so they are told apart too.
         assert place(lambda r: {None: r["x"], "a": 1}, record) != place(
             lambda r: {None: r["y"], "a": 1}, record

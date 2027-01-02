@@ -190,9 +190,9 @@ class TestPerRecordDelivery:
             assert stats["state"] == ("failed" if part == "nope" else "completed"), stats
             return [r["body"] for r in _items(run_key)["received"][before:]]
 
-        assert [set(body) for body in sent("name")] == [{"name"}] * 10
-        assert [set(body) for body in sent("id")] == [{"id"}] * 10  # another part: not a duplicate
-        assert sent("name") == []  # the same again is
+        assert [set(body) for body in sent("id")] == [{"id"}] * 10
+        assert [set(body) for body in sent("name")] == [{"name"}] * 10  # another part is new
+        assert sent("id") == []  # the same again is not
         assert sent("nope") == []  # no such field: the job fails with nothing sent
 
 

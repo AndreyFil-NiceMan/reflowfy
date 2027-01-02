@@ -619,14 +619,18 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         if self._body_fn is None or self.dedup_identity is not None:
             return None
         try:
+            payload = self._body_fn(record)
+            if payload is None:
+                return "no body"
             # What the send would write, or refuse: then only its keys are put in order.
-            body = encode_body(self._body_fn(record))
+            body = encode_body(payload)
             sent = body.encoded()
             if body.is_json:
                 sent = json.dumps(json.loads(sent), sort_keys=True).encode()
         except Exception:  # the send says it, with the record's position
             return None
-        return hashlib.sha256(sent).hexdigest()
+        # 1 goes out as JSON and "1" as text: the same bytes, two requests.
+        return f"{'json' if body.is_json else 'text'} {hashlib.sha256(sent).hexdigest()}"
 
     def _record_payload(self, record: Any, at: RecordAt) -> Any:
         """What ``record``'s request sends, before encoding; None: no body."""

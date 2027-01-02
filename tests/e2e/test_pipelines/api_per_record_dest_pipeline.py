@@ -172,6 +172,7 @@ class E2EApiBodyDedupPipeline(AbstractPipeline[ApiBodyDedupParams]):
     name = "e2e_api_body_dedup_test"
     rate_limit = 6000
     enable_duplicate_records = False
+    dedup_key = "id"  # the mock source makes new names for every run
 
     def define_source(self, runtime_params: ApiBodyDedupParams):
         return e2e_mock(count=10, batch_size=10)
