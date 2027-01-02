@@ -73,6 +73,11 @@ class BaseDestination(ABC):
 
     record_pacing: RecordPacing = "batch"
 
+    of_each_record: Tuple[str, ...] = ()
+    """Config keys whose value belongs to the one record a ``@destination(per_record=True)``
+    built this for. Destinations that differ only there are one destination: its requests share
+    their limits, and one that fails lets those on the wire end."""
+
     def __init__(self, config: Dict[str, Any], retry_config: Optional[RetryConfig] = None):
         """
         Initialize destination with configuration.
@@ -100,6 +105,9 @@ class BaseDestination(ABC):
         # Set by a @destination(per_record=True): where the records it is about to send sit
         # in the job's, and how many those are, for errors that name one.
         self.records_at: Optional[Tuple[List[int], int]] = None
+        # Set by a @destination(per_record=True) that sends many records here: what
+        # ``of_each_record`` names, for each of them, by the record's id().
+        self.own_config: Optional[Dict[int, Dict[str, Any]]] = None
 
     def _place_of(self, index: int, total: int) -> Tuple[int, int]:
         """The position to name for the ``index``-th of the ``total`` records of a send, and

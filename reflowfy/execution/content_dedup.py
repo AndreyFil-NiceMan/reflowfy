@@ -140,6 +140,10 @@ def destination_identity(destination: Any) -> Dict[str, Any]:
 
 def with_place(identity: Dict[str, Any], destination: Any, record: Any) -> Dict[str, Any]:
     """``identity``, with where ``record`` goes inside ``destination`` when the record decides it."""
+    own = getattr(destination, "own_config", None)
+    if own is not None and "config" in identity:
+        config = {**identity["config"], **without_secrets(own[id(record)])}
+        identity = {**identity, "config": config}
     place_of = getattr(destination, "record_place", None)
     place = place_of(record) if callable(place_of) else None
     return identity if place is None else {**identity, "place": place}

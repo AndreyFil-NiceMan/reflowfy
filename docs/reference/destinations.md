@@ -52,7 +52,7 @@
 - `SkipRecord` skips with a reason; `on_error="skip"` skips any other exception by type name; `"fail"` raises `RecordDestinationError` naming the record position.
 - `fan_out(by_region(env="x"), d2)` combines routers and fixed destinations. A skip from any router drops the record from the whole fan-out.
 - `optional=[...]` marks destinations whose failure is logged and counted (`destinations_failed_optional`) but does not fail the job.
-- A warning (`destination_per_record`) fires when 10 or more records each build their own destination that differs in more than `body`: use templates instead.
+- A warning (`destination_per_record`) fires when 10 or more records each build their own destination: use templates instead. A `body` of each record's own (`body=record["x"]`) makes no destination of its own.
 
 ## Connection pooling
 

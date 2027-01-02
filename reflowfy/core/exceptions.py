@@ -113,6 +113,11 @@ def error_name(error: BaseException) -> str:
     return failure_type(error) if isinstance(error, UserCodeError) else type(error).__name__
 
 
+class RemovedOption(TypeError):
+    """A call passes an option this release no longer has. About the code, not about a record:
+    ``on_error="skip"`` does not skip it, or every record would be dropped after an upgrade."""
+
+
 class SkipJob(PipelineError):
     """Raise from any hook (or a transformation) to drop the current job.
 

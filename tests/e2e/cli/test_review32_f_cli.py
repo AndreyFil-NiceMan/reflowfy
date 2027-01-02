@@ -41,10 +41,14 @@ class R32fParams(RuntimeParams, total=False):
     run: Annotated[NotRequired[str], Param(default="x")]
 
 
+def _request(run: str, name: str) -> Any:
+    return api_destination(url=os.environ["WEBHOOK_URL"] + f"/gaps/{run}/{name}")
+
+
 def _gaps(run: str, name: str) -> Any:
     @destination(per_record=True)
     def each(record: Any, params: Any) -> Any:
-        return api_destination(url=os.environ["WEBHOOK_URL"] + f"/gaps/{run}/{name}")
+        return _request(run, name)
 
     return each
 
@@ -86,7 +90,7 @@ def cli_r32f_keep_all(records: List[Dict[str, Any]], runtime_params: R32fParams)
 def cli_r32f_route(record: Dict[str, Any], runtime_params: R32fParams) -> Any:
     if record["id"] == 6:
         raise SkipRecord("no route for six")
-    return _gaps(runtime_params.get("run", "x"), "skips")
+    return _request(runtime_params.get("run", "x"), "skips")
 
 
 class R32fSkips(AbstractPipeline[R32fParams]):

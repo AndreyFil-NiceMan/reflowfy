@@ -28,6 +28,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from typing_extensions import Never
+
 from reflowfy.core.async_utils import for_each_concurrently
 from reflowfy.core.http_errors import (
     describe_response,
@@ -55,7 +57,7 @@ from reflowfy.destinations.record_fields import (
     record_body,
     record_headers,
 )
-from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
+from reflowfy.core.exceptions import DestinationError, PermanentDestinationError, RemovedOption
 from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.health import log_unhealthy, note_unhealthy
@@ -289,6 +291,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         health_check_enabled: bool = True,
         params_field: Optional[str] = None,
         body_field: Optional[str] = None,
+        **removed: Never,
     ):
         """
         Initialize API destination. "Per record" below: when a
@@ -331,6 +334,15 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
                 of the whole record). Records missing the field, or non-dict
                 records, are sent unchanged (minus ``params_field``).
         """
+        if "per_record" in removed:
+            raise RemovedOption(
+                "api_destination: per_record= was removed. Leave it out, and return the destination "
+                "from a @destination(per_record=True) function to send one request per record"
+            )
+        if removed:
+            raise TypeError(
+                f"api_destination() got an unexpected keyword argument {next(iter(removed))!r}"
+            )
         headers_fn: Optional[ApiHeadersFn] = None
         static_headers: Dict[str, str] = {}
         if callable(headers):
@@ -388,6 +400,8 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
             each = copy.copy(self)
             each.config = {**self.config, "per_record": True}
             each.record_pacing = "per_request"  # a record rate limit: one token per request
+            if self._body_given:
+                each.of_each_record = ("body",)
             each._used_pool = each._own_pool = None
             self._each_record = each
         return self._each_record
@@ -522,6 +536,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         cancelling one the server already got would leave it unmarked. Then the first
         failure is raised.
         """
+        self._warn_unmatched_params_field(records)
         requests = await asyncio.to_thread(self._build_requests, records)
         total = len(requests)
         concurrency = self._concurrency()
@@ -634,6 +649,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
 
     def check_messages(self, records: List[Any]) -> None:
         if self.config.get("per_record"):
+            self._warn_unmatched_params_field(records)
             self._build_requests(records)
         else:
             self._build_request()
@@ -641,7 +657,8 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
     def _record_payload(self, record: Any) -> Any:
         """What ``record``'s request sends, before encoding; None: no body."""
         if self._body_given or self.config["method"] in _WITHOUT_BODY:
-            return self.config["body"]
+            own = self.config if self.own_config is None else self.own_config[id(record)]
+            return own["body"]
         payload = payload_of(record, self.config.get("body_field"))
         params_field = self.config.get("params_field")
         if params_field and payload is record and isinstance(record, dict):
@@ -651,7 +668,6 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         return payload
 
     def _build_requests(self, records: List[Any]) -> List[_Request]:
-        params_field = self.config.get("params_field")
         total = len(records)
         requests: List[_Request] = []
         for index, record in enumerate(records):
@@ -665,6 +681,10 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
                     headers=self._record_headers(record, at),
                 )
             )
+        return requests
+
+    def _warn_unmatched_params_field(self, records: List[Any]) -> None:
+        params_field = self.config.get("params_field")
         if (
             params_field
             and records
@@ -676,10 +696,9 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
                 "api_destination: params_field %r is on none of the %d records; no "
                 "query params were taken from them (it is a top-level key, not a path)",
                 params_field,
-                total,
-                extra={"event": "api_params_field_unmatched", "records": total},
+                len(records),
+                extra={"event": "api_params_field_unmatched", "records": len(records)},
             )
-        return requests
 
     def _record_url(self, record: Any, at: RecordAt) -> str:
         """``config["url"]`` filled from ``record``, still naming the resource it was written for.
@@ -995,6 +1014,7 @@ def api_destination(
     dedup_identity: Optional[Any] = None,
     params_field: Optional[str] = None,
     body_field: Optional[str] = None,
+    **removed: Never,
 ) -> ApiDestination:
     """
     Factory function for API destination.
@@ -1067,6 +1087,7 @@ def api_destination(
         health_check_enabled=health_check_enabled,
         params_field=params_field,
         body_field=body_field,
+        **removed,
     )
     destination.dedup_identity = dedup_identity
     return destination

@@ -162,8 +162,18 @@ class TestPerRecordDelivery:
         errors = manager.get(f"/executions/{stats['execution_id']}/errors").json()
         assert "@destination(per_record=True)" in errors[0]["error_message"], errors
 
+    def test_the_removed_parameter_fails_the_job(self, manager, run_key):
+        """Not skipped by on_error="skip", which dropped every record of a completed run."""
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 10, "batch_size": 10, "body": "removed"}
+        )
+
+        assert stats["state"] == "failed", stats
+        (error,) = manager.get(f"/executions/{stats['execution_id']}/errors").json()
+        assert "per_record= was removed" in error["error_message"], error
+
     def test_a_body_that_is_not_json_fails_with_nothing_sent(self, manager, run_key):
-        """The last record's: each has a destination of its own, and the others were sent."""
+        """The last record's: no request is made before all are built."""
         stats = _run_and_wait(
             manager, {"run": run_key, "count": 10, "batch_size": 10, "body": "not_json"}
         )

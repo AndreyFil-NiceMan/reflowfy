@@ -67,8 +67,12 @@ pyright rejects a one-argument function or one returning `None`. A hand-written
   acquires it per request, so `concurrency` caps requests across **all** groups together (it
   used to multiply: groups × each destination's own `concurrency`).
 - **Advice.** A job of `ADVICE_MIN_RECORDS` (10)+ records that built one destination per record
-  logs a warning once per record destination per process (`destination_per_record`), unless they
-  differ in `body` alone: per-record values belong in templates (encoding, grouping).
+  logs a warning once per record destination per process (`destination_per_record`):
+  per-record values belong in templates (encoding, grouping).
+- **What is one record's own is not part of the group.** `of_each_record` names config keys
+  (`body` of an `api_destination`) that the group key leaves out; the group holds each record's
+  value in `own_config`, and `with_place` puts it back into the dedup identity, which is the hash
+  releases up to 1.4.1 wrote. Two requests of one record that differ there are two groups.
 - **Worker:** dedup hashes each record against **its own** destination
   (`destination_identity(d)` for each `d` in `destination.destinations_for(record)`), so one record
   to two topics is

@@ -1,5 +1,6 @@
 """Unit tests for ApiDestination."""
 
+import asyncio
 import base64
 import json
 import logging
@@ -12,7 +13,7 @@ import pytest
 from reflowfy import destination
 from reflowfy.destinations.api import ApiDestination, api_destination
 from reflowfy.destinations.fan_out import as_destination
-from reflowfy.execution.content_dedup import destination_identity
+from reflowfy.execution.content_dedup import destination_identity, with_place
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 
 
@@ -563,6 +564,12 @@ class TestPerRecord:
                 [{"a": 1}, {"a": 1}, None],
             ),
             (lambda record, params: api_destination(url=url, body={"n": 1}), [{"n": 1}] * 3),
+            (  # two requests of a record that differ in the body alone; True is not 1
+                lambda record, params: [
+                    api_destination(url=url, body=part) for part in (True, 1, record["id"])
+                ],
+                [True] * 3 + [1] * 3 + [2, 3],
+            ),
             (lambda record, params: api_destination(url=url, body=None), [None] * 3),
             (lambda record, params: api_destination(url=url, method="GET"), [None] * 3),
         ]
@@ -595,6 +602,47 @@ class TestPerRecord:
             with pytest.raises(PermanentDestinationError, match="record 2 of 2: HTTP 404"):
                 await router.send(records, {})
 
+    async def test_records_that_differ_in_the_body_are_one_destination(self, mock_response, caplog):
+        """One that fails lets the requests on the wire end: cancelled, a record the server has
+        would be sent again. And what is said about the job is said once."""
+        ended: List[str] = []
+
+        async def request(self: Any, built: Any) -> None:
+            if built.url.endswith("/3"):
+                raise PermanentDestinationError("api", "HTTP 400")
+            await asyncio.sleep(0.05)
+            ended.append(built.url[-1])
+
+        def build(record: Any, params: Any) -> Any:
+            url = "https://api.example.com/{id}"
+            return api_destination(url=url, body=record["x"], params_field="query")
+
+        router = destination("ut_one", per_record=True)(build)()
+        records = [{"id": i, "x": i} for i in (1, 2, 3)]
+        with patch.object(ApiDestination, "_request", request):
+            with pytest.raises(PermanentDestinationError, match="record 3 of 3"):
+                await router.send(records, {})
+        assert sorted(ended) == ["1", "2"] and len(router.destinations) == 1
+        said = [r for r in caplog.records if "params_field" in r.getMessage()]
+        assert len(said) == 1
+
+    async def test_the_removed_parameter_fails_the_job_whatever_on_error_says(self):
+        """Skipped like a bad record, every record would be dropped after the upgrade."""
+        call: Any = api_destination
+
+        def build(record: Any, params: Any) -> Any:
+            return call(url="https://api.example.com/u", per_record=True)
+
+        async def build_async(record: Any, params: Any) -> Any:
+            return build(record, params)
+
+        for function in (build, build_async):
+            router = destination("ut_old", per_record=True, on_error="skip")(function)()
+            with pytest.raises(TypeError, match="per_record= was removed"):
+                await router.route([{"id": 1}], {})
+        with pytest.raises(TypeError, match="unexpected keyword argument 'boddy'"):
+            call(url="https://api.example.com/u", boddy=1)
+
     async def test_one_built_once_serves_a_job_and_each_record(self, mock_response):
         """Used for one pipeline's whole job, it is not changed by another's decorator."""
         shared = api_destination(url="https://api.example.com/u", body={"n": 1})
@@ -604,7 +652,7 @@ class TestPerRecord:
         assert (each.record_pacing, shared.record_pacing) == ("per_request", "refuse")
         assert as_destination(shared) is shared and shared.config["per_record"] is False
 
-    def test_records_sent_before_the_upgrade_keep_their_identity(self):
+    async def test_records_sent_before_the_upgrade_keep_their_identity(self):
         """A duplicate-protected pipeline must not send them all again."""
         url = "https://api.example.com/u"
 
@@ -625,6 +673,17 @@ class TestPerRecord:
         assert config(api_destination(url=url)) == {**was, "body": None, "per_record": True}
         part = config(api_destination(url=url, body={"a": 1}))
         assert part == {**was, "body": {"a": 1}, "per_record": False}
+
+        def build(record: Any, params: Any) -> Any:
+            return api_destination(url=url, body=record["x"])
+
+        router = destination("ut_ids", per_record=True)(build)()
+        records = [{"x": 1}, {"x": {"a": 1}}]
+        await router.route(records, {})
+        for record in records:
+            (target,) = router.destinations_for(record)
+            place = with_place(destination_identity(target), target, record)
+            assert place["config"] == {**was, "body": record["x"], "per_record": False}
 
 
 class TestPerRecordRetryResumes:

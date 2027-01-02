@@ -59,7 +59,7 @@ class ApiPerRecordParams(RuntimeParams, total=False):
         Param(
             "'field': body= is a field of the record. 'same': one url and body for every "
             "record, one record twice. 'none': body=None. 'not_json': record 10's is a set. 'params': query parameters from the "
-            "record. 'per_job': {id} without the decorator, refused",
+            "record. 'per_job': {id} without the decorator, refused. 'removed': the old per_record=",
             default="",
         ),
     ]
@@ -117,6 +117,12 @@ def chosen_body(record: Record, runtime_params: ApiPerRecordParams) -> BaseDesti
     )
 
 
+@destination("e2e_api_removed_option", per_record=True, on_error="skip")
+def removed_option(record: Record, runtime_params: ApiPerRecordParams) -> BaseDestination:
+    old: Any = {"per_record": True}
+    return api_destination(url=f"{MOCK_BASE_URL}/items/{runtime_params['run']}/{{id}}", **old)
+
+
 # A @destination(per_record=True)'s limit is fixed where it is declared: one per value tested.
 LIMITED: Dict[int, "type[RecordDestination]"] = {
     n: destination(f"e2e_api_per_record_c{n}", per_record=True, concurrency=n)(_routed)
@@ -147,6 +153,8 @@ class E2EApiPerRecordPipeline(AbstractPipeline[ApiPerRecordParams]):
         job = str(records[0]["id"]) if records else ""
         if runtime_params.get("body") in ("field", "same", "none", "not_json"):
             return chosen_body()
+        if runtime_params.get("body") == "removed":
+            return removed_option()
         if runtime_params.get("body") == "per_job":
             return _item_request(runtime_params, job)
         limit = runtime_params.get("concurrency", 0)
