@@ -41,6 +41,10 @@ pyright rejects a one-argument function or one returning `None`. A hand-written
   `headers=` functions, or a custom
   destination's own attribute, used to be merged into the first record's. An attribute the group
   itself sets goes in `_SET_BY_THE_GROUP`.
+  A destination whose send is fixed when it is built (`sends_its_records = False`: an
+  `api_destination` without `per_record`) is a group by instance, never by key: one request
+  stood for every record with the same url and body (issue 394). By instance, not by record, so a
+  batch request in a `fan_out` stays one.
 - **Failures:** `SkipRecord` skips with its reason; `on_error="skip"` skips any other exception
   with `type(exc).__name__` as the reason (never the message: it can carry record values, and
   reasons are counted); `"fail"` (default) raises `RecordDestinationError` (a `PipelineError`)

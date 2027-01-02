@@ -19,6 +19,8 @@ right after ``define_destination``):
 2. Records whose destinations are the same class and hold the same things share one
    destination: its config, and what is kept out of it (a Kafka ``headers`` function and
    what it closes over, an ``ssl_context``, a custom destination's own attributes).
+   Not one that sends what it was built with instead of its records
+   (``sends_its_records``): each one built is sent to.
 3. Connections are shared wider than groups, through one :class:`ConnectionPool` per
    job: one Kafka producer per cluster and credentials (a producer writes to any
    topic), one HTTP client per host. Health checks run once per cluster or host.
@@ -400,7 +402,10 @@ class RecordDestination(BaseDestination):
                 self._group_required[seen[1]] = True
             return seen[1]
         named: List[Any] = []
-        key = _group_key(destination, named)
+        if destination.sends_its_records:
+            key = _group_key(destination, named)
+        else:
+            key = f"#{len(self._groups)}"  # never another's: _index_of finds this same object
         index = self._group_by_key.get(key)
         if index is None:
             index = len(self._groups)

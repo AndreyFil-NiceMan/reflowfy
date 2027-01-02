@@ -515,9 +515,57 @@ class TestPerRecord:
                 url="https://api.example.com", per_record=True, body_field="p", params_field="p"
             )
 
-    def test_body_with_per_record_rejected(self):
-        with pytest.raises(ValueError, match="per_record"):
-            api_destination(url="https://api.example.com", per_record=True, body={"a": 1})
+    async def test_a_body_function_chooses_what_each_record_sends(self, mock_response):
+        dest = api_destination(
+            url="https://api.example.com/u/{id}", per_record=True, body=lambda r: r["x"]
+        )
+        calls = await self._capture(dest, mock_response)
+        await dest.send([{"id": 1, "x": {"a": 1}}, {"id": 2, "x": None}, {"id": 3, "x": "<a/>"}])
+        assert [c["url"][-1] for c in calls] == ["1", "2", "3"]
+        # A dict as JSON, None as no body, a str as it is: what body= does in one request.
+        assert [c["content"] for c in calls] == [b'{"a":1}', None, b"<a/>"]
+
+    async def test_a_body_value_is_sent_with_every_record(self, mock_response):
+        dest = api_destination(
+            url="https://api.example.com/u/{id}", per_record=True, body={"state": "{done}"}
+        )
+        calls = await self._capture(dest, mock_response)
+        await dest.send([{"id": 1}, {"id": 2}])
+        assert [(c["url"][-1], c["json"]) for c in calls] == [
+            ("1", {"state": "{done}"}),
+            ("2", {"state": "{done}"}),
+        ]
+
+    async def test_a_body_function_that_raises_sends_nothing(self, mock_response):
+        dest = api_destination(
+            url="https://api.example.com", per_record=True, body=lambda r: r["secret"]
+        )
+        calls = await self._capture(dest, mock_response)
+        with pytest.raises(ValueError, match=r"body function failed on record 2 of 2: KeyError$"):
+            await dest.send([{"secret": 1}, {"id": 2}])
+        assert calls == []
+
+    def test_a_body_function_without_per_record_rejected(self):
+        with pytest.raises(ValueError, match="a body function needs per_record=True"):
+            api_destination(url="https://api.example.com", body=lambda r: r)
+
+    def test_body_with_body_field_rejected(self):
+        with pytest.raises(ValueError, match="not both"):
+            api_destination(
+                url="https://api.example.com", per_record=True, body={"a": 1}, body_field="x"
+            )
+
+    def test_body_functions_sending_other_parts_are_other_places_for_dedup(self):
+        def place(fn, record, **kwargs):
+            url = "https://api.example.com"
+            return api_destination(url=url, per_record=True, body=fn, **kwargs).record_place(record)
+
+        record = {"x": 1, "y": 2}
+        assert place(lambda r: r["x"], record) != place(lambda r: r["y"], record)
+        assert place(lambda r: r["x"], record) == place(lambda r: r["x"], {"x": 1, "z": 9})
+        assert place(lambda r: r["nope"], record) is None  # the send says it
+        assert place(lambda r: r["x"], record, dedup_identity="mine") is None
+        assert place(None, record) is None
 
     def test_body_field_without_per_record_rejected(self):
         with pytest.raises(ValueError, match="per_record"):

@@ -72,6 +72,11 @@ class BaseDestination(ABC):
 
     record_pacing: RecordPacing = "batch"
 
+    sends_its_records: bool = True
+    """False: a send writes what the destination was built with, however many records it is
+    given (a batch ``api_destination``'s ``body``). Equal ones built for several records are
+    then never shared (``@destination(per_record=True)``): one send would stand for them all."""
+
     def __init__(self, config: Dict[str, Any], retry_config: Optional[RetryConfig] = None):
         """
         Initialize destination with configuration.

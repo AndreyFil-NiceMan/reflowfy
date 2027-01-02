@@ -51,6 +51,11 @@ class ApiPerRecordParams(RuntimeParams, total=False):
     use_body_field: Annotated[
         NotRequired[bool], Param("Send only record['payload'] (body_field)", default=False)
     ]
+    body: Annotated[
+        NotRequired[str],
+        Param("'function': body= is a function of the record. 'same': a request built per "
+              "record in a @destination, all with one url and body", default=""),
+    ]
 
 
 @transformation("per_record_shape")
@@ -71,6 +76,7 @@ def _items_destination(params: ApiPerRecordParams, job: str) -> BaseDestination:
         auth_token="test-webhook-token",
         per_record=True,
         body_field="payload" if params.get("use_body_field") else None,
+        body=(lambda r: {"only": r["name"]}) if params.get("body") == "function" else None,
         params={
             "delay_ms": str(params.get("delay_ms", 0)),
             "fail_id": params.get("fail_id", ""),
@@ -82,6 +88,16 @@ def _items_destination(params: ApiPerRecordParams, job: str) -> BaseDestination:
 def _routed(record: Record, runtime_params: ApiPerRecordParams, job: str = "") -> BaseDestination:
     # The same destination for every record: one group, so the limit is the job's.
     return _items_destination(runtime_params, job)
+
+
+@destination("e2e_api_same_request", per_record=True)
+def same_request(record: Record, runtime_params: ApiPerRecordParams) -> BaseDestination:
+    return api_destination(
+        url=f"{MOCK_BASE_URL}/items/{runtime_params['run']}/0",
+        auth_type="bearer",
+        auth_token="test-webhook-token",
+        body={"same": True},
+    )
 
 
 # A @destination(per_record=True)'s limit is fixed where it is declared: one per value tested.
@@ -111,6 +127,8 @@ class E2EApiPerRecordPipeline(AbstractPipeline[ApiPerRecordParams]):
     def define_destination(
         self, records: Records, runtime_params: ApiPerRecordParams
     ) -> BaseDestination:
+        if runtime_params.get("body") == "same":
+            return same_request()
         job = str(records[0]["id"]) if records else ""
         limit = runtime_params.get("concurrency", 0)
         if not limit:

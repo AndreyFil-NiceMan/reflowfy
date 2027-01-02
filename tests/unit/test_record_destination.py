@@ -10,6 +10,7 @@ worker (per-record dedup identity, stats, skip metrics and logs).
 from reflowfy.destinations.decorators import destination
 import asyncio
 from typing import Any, Dict, List, Optional
+from unittest.mock import AsyncMock
 
 import pytest
 from prometheus_client import REGISTRY
@@ -17,7 +18,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 import reflowfy
 from reflowfy import SkipJob, SkipRecord
+from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.fan_out import fan_out
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.destinations.kafka import kafka_destination
 from reflowfy.destinations.record import RecordDestination, RecordDestinationError
@@ -210,6 +213,28 @@ class TestRouting:
         assert len(dest.destinations) == 2  # ...but only two destinations are used
         await dest.send_with_retry(_records("x"), {})  # an unrouted record routes itself
         assert Sink.send_calls == {"dev.x": 1}
+
+    async def test_every_record_sends_the_request_built_for_it(self):
+        """Equal url and body: one request stood for them all (issue 394)."""
+        sent: List[Any] = []
+
+        @destination("rd_same_request", per_record=True)
+        def same_request(record: Any, params: Any) -> BaseDestination:
+            dest = api_destination(url=f"https://a.example.com/{record['id']}", body=record["x"])
+            dest._request = AsyncMock(side_effect=sent.append)
+            return dest
+
+        records = [{"id": 1, "x": {"a": 1}} for _ in range(3)]
+        await _route_and_send(same_request(), records)
+        assert [(r.url, r.body.content) for r in sent] == [
+            ("https://a.example.com/1", b'{"a":1}')
+        ] * 3
+
+    async def test_one_request_for_the_job_stays_one_in_a_fan_out(self):
+        batch = api_destination(url="https://a.example.com", body=[1, 2, 3])
+        batch._request = AsyncMock()
+        await _route_and_send(fan_out(batch, Sink("t")), _records("a", "b", "c"))
+        assert batch._request.await_count == 1
 
     async def test_one_send_per_destination(self):
         dest = by_topic()

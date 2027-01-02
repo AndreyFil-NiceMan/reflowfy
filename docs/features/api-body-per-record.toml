@@ -1,0 +1,39 @@
+feature = "api_destination sends the part of a record that body= chooses, and a request for every record"
+no_plan = "a small addition to per_record (body=, as headers= has it) that the user chose on 2027-01-02, and a bug fix: issue 394"
+
+[[cover]]
+what = "With per_record=True, body= takes a function of the record, or one value sent with every record; a function that raises fails the job with nothing sent; body= and body_field= together are refused, and a function without per_record"
+crosses = "nothing"
+source = ["reflowfy/destinations/api.py"]
+unit = [
+    "tests/unit/test_api_destination.py::TestPerRecord::test_a_body_function_chooses_what_each_record_sends",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_a_body_value_is_sent_with_every_record",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_a_body_function_that_raises_sends_nothing",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_a_body_function_without_per_record_rejected",
+    "tests/unit/test_api_destination.py::TestPerRecord::test_body_with_body_field_rejected",
+]
+e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_a_body_function_chooses_what_is_sent"]
+[cover.observability]
+none = "the same requests, errors and job stats as per_record had; only the body's content differs"
+
+[[cover]]
+what = "Two per-record destinations on one URL whose body functions send different parts are two places for duplicate protection, unless dedup_identity says what the place is"
+crosses = "nothing"
+source = ["reflowfy/destinations/api.py"]
+unit = ["tests/unit/test_api_destination.py::TestPerRecord::test_body_functions_sending_other_parts_are_other_places_for_dedup"]
+e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_a_body_function_chooses_what_is_sent"]
+[cover.observability]
+none = "duplicate protection already counts and logs the records it drops"
+
+[[cover]]
+what = "Every api_destination a @destination function builds sends its request, also when url and body equal another record's; one batch request in a fan_out stays one"
+crosses = "nothing"
+source = ["reflowfy/destinations/record.py", "reflowfy/destinations/base.py", "reflowfy/destinations/api.py"]
+unit = [
+    "tests/unit/test_record_destination.py::TestRouting::test_every_record_sends_the_request_built_for_it",
+    "tests/unit/test_record_destination.py::TestRouting::test_one_request_for_the_job_stays_one_in_a_fan_out",
+]
+e2e = ["tests/e2e/destinations/test_api_destination_per_record.py::TestPerRecordDelivery::test_equal_requests_built_per_record_are_all_sent"]
+guards = {"tests/unit/test_record_destination.py::TestRouting::test_one_request_for_the_job_stays_one_in_a_fan_out" = "the fix must not turn the one request of a job into one per record"}
+[cover.observability]
+none = "the existing destinations count and the records_routed line now show one destination per request"

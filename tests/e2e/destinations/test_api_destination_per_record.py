@@ -130,6 +130,24 @@ class TestPerRecordDelivery:
             assert set(request["body"]) == {"id", "name"}
             assert request["body"]["id"] == int(request["item_id"])
 
+    def test_a_body_function_chooses_what_is_sent(self, manager, run_key):
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 10, "batch_size": 10, "body": "function"}
+        )
+
+        assert stats["state"] == "completed", stats
+        received = _items(run_key)["received"]
+        assert sorted(_ids(received)) == list(range(1, 11))
+        assert all(set(request["body"]) == {"only"} for request in received), received
+
+    def test_equal_requests_built_per_record_are_all_sent(self, manager, run_key):
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 20, "batch_size": 10, "body": "same"}
+        )
+
+        assert stats["state"] == "completed", stats
+        assert [r["body"] for r in _items(run_key)["received"]] == [{"same": True}] * 20
+
 
 class TestPerRecordConcurrency:
     def test_requests_overlap_within_a_job_up_to_the_cap(self, manager, run_key):
