@@ -336,6 +336,9 @@ SCHEMA = "schema"  # the label of a sync stopped by a schema not ready
 SPLIT = "split"  # ... and of one stopped because its address is split
 #: How often a sync that copies looks again whether its address is split.
 SPLIT_LOOK_SECONDS = 300.0
+#: Looks in a row that could not finish, after which an address once seen split is copied to
+#: again (several minutes, with the back-off).
+UNFINISHED_LOOKS = 10
 
 
 class AnalyticsSync(PeriodicTask):
@@ -369,6 +372,7 @@ class AnalyticsSync(PeriodicTask):
         self._holding: Optional[bool] = None  # unknown until the first tick says
         self._schema_ready = False
         self._split = ""  # what the last look that found the address split said
+        self._unfinished = 0  # looks in a row that ended in an error
         self._looked_at = float("-inf")
         self._host_leases_freed = False
         # The last late row this tick sent of the stream in hand: the next batch starts there
@@ -444,14 +448,12 @@ class AnalyticsSync(PeriodicTask):
             if not self._take_lease(db):
                 self._stand_by()
                 return
-            looked_ago = time.monotonic() - self._looked_at
-            if not self._schema_ready or looked_ago >= SPLIT_LOOK_SECONDS:
+            if not self._schema_ready:
                 try:
                     self._check_address()
                     self._check_schema()
                 except Exception as exc:
-                    self._schema_ready = False
-                    self._failed(db, SPLIT if isinstance(exc, HistorySplit) else SCHEMA, exc)
+                    self._failed(db, SCHEMA, exc)
                     self._report_lag(db)
                     return
             for name in STREAMS:
@@ -499,21 +501,30 @@ class AnalyticsSync(PeriodicTask):
 
     def _check_address(self) -> None:
         """Refuse an address seen to be split. Only what was seen counts: a look that could
-        not finish stops nothing, and ends no refusal either (one that is over was looked
-        for with more connections, as a miss would spread more rows)."""
+        not finish stops nothing, and ends a refusal only after ``UNFINISHED_LOOKS`` of them
+        in a row: a look that can never finish must not hold the history back until the
+        purge drops it. One that finishes ends it with more connections than the first had,
+        as a miss would spread more rows."""
         connections = one_shard.CONNECTIONS_TO_CLEAR if self._split else one_shard.CONNECTIONS
         found = one_shard.look(self._connected(), self.settings, connections)
+        self._unfinished = self._unfinished + 1 if found.error else 0
         if found.split_over:
             self._split = found.problem()
-        elif not found.error:
-            self._split = ""
-        if self._split:
             raise HistorySplit(self._split)
+        if self._split and found.error and self._unfinished < UNFINISHED_LOOKS:
+            raise HistorySplit(f"{self._split}; a look since could not finish ({found.error})")
+        was_split, self._split = bool(self._split), ""
         self._looked_at = time.monotonic()
         if found.error:
-            logger.info(
-                "Could not check that CLICKHOUSE_URL reaches one shard (%s)",
+            logger.log(
+                logging.WARNING if was_split else logging.INFO,
+                "Could not check that CLICKHOUSE_URL reaches one shard (%s)%s",
                 found.error,
+                (
+                    f": seen split, not seen so by {self._unfinished} looks since, so copying again"
+                    if was_split
+                    else ""
+                ),
                 extra={"event": "analytics_split_unchecked", "error_type": found.error},
             )
 
@@ -527,6 +538,8 @@ class AnalyticsSync(PeriodicTask):
         self._schema_ready = True
 
     def _failed(self, db: Session, stream: str, exc: BaseException) -> None:
+        if isinstance(exc, HistorySplit):
+            stream = SPLIT
         self._failures += 1
         self._record_error(db, stream, exc)
         metrics.analytics_sync_errors_total.labels(stream=stream).inc()
@@ -625,7 +638,10 @@ class AnalyticsSync(PeriodicTask):
         """Before each batch goes, in the transaction that saves it as pending: a long copy
         keeps the lease fresh, and a manager that stalled past it sends nothing more. The
         next holder waits for this commit, so it finds the batch and resends it with its
-        token instead of making another of the same rows."""
+        token instead of making another of the same rows. The address is looked at again
+        first when that is due: here, so that an idle sync leaves ClickHouse alone."""
+        if time.monotonic() - self._looked_at >= SPLIT_LOOK_SECONDS:
+            self._check_address()
         kept = db.execute(
             update(AnalyticsSyncState)
             .where(AnalyticsSyncState.stream == LEASE, AnalyticsSyncState.owner == self.owner)
@@ -901,6 +917,14 @@ def stream_lags(db: Session) -> Dict[str, float]:
         oldest = db.execute(select(func.min(stream.ts)).where(stream.past(marks[name]))).scalar()
         lags[name] = max((now - oldest).total_seconds(), 0.0) if oldest is not None else 0.0
     return lags
+
+
+def address_split(db: Session) -> bool:
+    """Whether the sync stopped because its address is split: waiting for it is no use."""
+    found = db.execute(
+        select(AnalyticsSyncState.last_error_type).where(AnalyticsSyncState.stream == LEASE)
+    ).scalar()
+    return found == HistorySplit.__name__
 
 
 def not_copied(db: Session) -> ColumnElement[bool]:

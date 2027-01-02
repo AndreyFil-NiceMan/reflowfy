@@ -787,6 +787,18 @@ def test_retry_failed_waits_while_a_failure_is_not_in_clickhouse(
     assert refused.jobs_waiting == 2
 
 
+def test_retry_failed_says_when_waiting_cannot_help(client, db, background, monkeypatch):
+    from reflowfy.reflow_manager import analytics_sync
+
+    _failed_run(db)
+    monkeypatch.setattr(analytics_sync, "failed_jobs_waiting", lambda *_: 2)
+    monkeypatch.setattr(analytics_sync, "address_split", lambda _: True)
+    response = client.post("/executions/e/retry-failed")
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert "CLICKHOUSE_URL" in detail and "force=true" in detail and "in a moment" not in detail
+
+
 def test_retry_failed_with_force_retries_and_counts_what_history_loses(
     client, db, background, monkeypatch, caplog
 ):

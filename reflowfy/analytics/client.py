@@ -96,10 +96,7 @@ class ClickHouseClient:
     def close(self) -> None:
         self._client.close()
         if self._pool is not None:
-            from clickhouse_connect.driver import httputil
-
-            self._pool.clear()
-            httputil.all_managers.pop(self._pool, None)  # it keeps every pool it made
+            _drop(self._pool)
 
 
 CONNECT_TIMEOUT_SECONDS = 5
@@ -132,7 +129,20 @@ def connect(settings: AnalyticsSettings) -> HistoryClient:
 
     kwargs = connection_kwargs(settings)
     pool = _own_pool(kwargs)
-    return ClickHouseClient(clickhouse_connect.get_client(**kwargs, pool_mgr=pool), pool)
+    try:
+        return ClickHouseClient(clickhouse_connect.get_client(**kwargs, pool_mgr=pool), pool)
+    except BaseException:  # it answered, and refused: nobody else would close the connection
+        _drop(pool)
+        raise
+
+
+def _drop(pool: "PoolManager") -> None:
+    """Close a pool's connections, and have clickhouse-connect forget it (it keeps every
+    pool it made)."""
+    from clickhouse_connect.driver import httputil
+
+    pool.clear()
+    httputil.all_managers.pop(pool, None)
 
 
 def _own_pool(kwargs: Dict[str, Any]) -> "PoolManager":

@@ -868,18 +868,26 @@ class TestASplitAddress:
     ) -> None:
         now = [1000.0]
         monkeypatch.setattr(analytics_sync.time, "monotonic", lambda: now[0])
+        add_execution(db)
         sync = make_sync(factory, clickhouse)
         sync.tick()
         looked = clickhouse.connections
         clickhouse.servers = [Server("a"), Server("b")]
         now[0] += analytics_sync.SPLIT_LOOK_SECONDS - 1
+        add_execution(db, "e2", seconds=20)
         sync.tick()
-        assert clickhouse.connections == looked  # not on every tick
+        assert clickhouse.connections == looked  # not for every batch
         now[0] += 1
-        add_execution(db)
+        sync.tick()
+        assert clickhouse.connections == looked  # nor with nothing to send: it may sleep
+        add_execution(db, "e3", seconds=30)
         sync.tick()
         assert clickhouse.connections > looked
-        assert clickhouse.ids("executions", "execution_id") == []
+        assert clickhouse.ids("executions", "execution_id") == ["e1", "e2"]
+        status = analytics_sync.sync_status(db, sync.settings)
+        assert status["last_error_type"] == "HistorySplit"
+        assert status["last_error_stream"] == "split"
+        assert analytics_sync.address_split(db)
 
     def test_a_known_split_is_over_only_when_a_longer_look_finds_none(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
@@ -900,6 +908,30 @@ class TestASplitAddress:
         sync.tick()
         assert clickhouse.ids("executions", "execution_id") == ["e1"]
         assert asked == [CONNECTIONS, CONNECTIONS_TO_CLEAR, CONNECTIONS_TO_CLEAR]
+
+    def test_looks_that_never_finish_do_not_stop_the_copy_for_ever(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any, caplog: Any
+    ) -> None:
+        answers = [Look(2, ["a", "b"])]
+        monkeypatch.setattr(
+            analytics_sync.one_shard,
+            "look",
+            lambda *_: answers.pop() if answers else Look(0, [], "DatabaseError"),
+        )
+        caplog.set_level(logging.WARNING, logger=analytics_sync.__name__)
+        add_execution(db)
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        sync._last_failure_log = float("-inf")
+        for _ in range(analytics_sync.UNFINISHED_LOOKS - 1):
+            sync.tick()
+        assert clickhouse.ids("executions", "execution_id") == []
+        said = caplog.records[-1].getMessage()
+        assert "(a, b)" in said and "look since could not finish (DatabaseError)" in said
+        sync.tick()
+        assert clickhouse.ids("executions", "execution_id") == ["e1"]
+        last = caplog.records[-1]
+        assert last.event == "analytics_split_unchecked" and "copying again" in last.getMessage()
 
     def test_a_look_that_could_not_finish_stops_nothing(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any, caplog: Any

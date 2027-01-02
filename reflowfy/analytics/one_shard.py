@@ -29,7 +29,8 @@ CONNECTIONS_TO_CLEAR = 64
 #: the history's own tables (``system.replicas`` and ``system.macros`` would).
 _WHICH = (
     "SELECT toString(serverUUID()), hostName(), (SELECT any(engine_full) FROM system.tables "
-    "WHERE database = {{db:String}} AND name = 'executions'){macros}"
+    "WHERE database = {{db:String}} AND name = 'executions'), (SELECT any(toString(uuid)) "
+    "FROM system.tables WHERE database = {{db:String}} AND name = 'executions'){macros}"
 )
 #: A Replicated table's Keeper path and replica name.
 _REPLICATED = re.compile(r"Replicated\w*MergeTree\('([^']*)', '([^']*)'")
@@ -72,7 +73,7 @@ def look(client: HistoryClient, settings: AnalyticsSettings, connections: int) -
     """Ask ``connections`` new connections which rows they reach, until they
     reached different ones. A query that fails ends the look (``error``): not knowing is not a split.
     """
-    macros: List[str] = []
+    macros: List[str] = []  # those the servers' own configuration fills in
     servers: Dict[str, _Server] = {}
     answers = 0
     while answers < connections:
@@ -82,22 +83,21 @@ def look(client: HistoryClient, settings: AnalyticsSettings, connections: int) -
             [row] = client.query_rows(_WHICH.format(macros=asked), {"db": settings.database})
         except Exception as exc:
             return Look(answers, [], type(exc).__name__)
-        uuid, host, engine, *values = (str(value) for value in row)
+        uuid, host, engine, table_uuid, *values = (str(value) for value in row)
         named = _REPLICATED.match(engine)
+        # ClickHouse fills these two in itself: getMacro does not know them
+        known = {"uuid": table_uuid, "server_uuid": uuid, **dict(zip(macros, values))}
         written: List[str] = _MACRO.findall("".join(named.groups())) if named else []
-        unknown = sorted(set(written) - set(macros))
+        unknown = sorted(set(written) - set(known))
         if unknown:  # the macros this table's path is written with: asked for from here on
             macros.extend(unknown)
             continue
         answers += 1
-        of_server = dict(zip(macros, values))
         servers[uuid] = _Server(
             host,
             local=_LOCAL.match(engine) is not None,
             replica=(
-                (_filled(named.group(1), of_server), _filled(named.group(2), of_server))
-                if named
-                else None
+                (_filled(named.group(1), known), _filled(named.group(2), known)) if named else None
             ),
         )
         if _split(list(servers.values())):

@@ -41,10 +41,12 @@ class Server:
     uuid: str
     macros: Dict[str, str] = field(default_factory=dict[str, str])
     engine: Optional[str] = None
+    table_uuid: str = "t1"
 
 
 _WHICH = re.compile(
-    r"SELECT toString\(serverUUID\(\)\), hostName\(\), \(SELECT any\(engine_full\) .*'executions'\)"
+    r"SELECT toString\(serverUUID\(\)\), hostName\(\), \(SELECT any\(engine_full\) .*'executions'\), "
+    r"\(SELECT any\(toString\(uuid\)\) .*'executions'\)"
 )
 _GET_MACRO = re.compile(r"getMacro\('(\w+)'\)")
 
@@ -100,7 +102,7 @@ class FakeClickHouse:
             own = self.tables.get("executions", ("", ""))[1]
             engine = own if server.engine is None else server.engine
             macros = [server.macros[name] for name in _GET_MACRO.findall(sql)]
-            return [(server.uuid, f"host-{server.uuid}", engine, *macros)]
+            return [(server.uuid, f"host-{server.uuid}", engine, server.table_uuid, *macros)]
         if sql == "SELECT version()":
             return [(self.version,)]
         if "FROM system.tables" in sql:

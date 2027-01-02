@@ -119,10 +119,11 @@ D1–D16 of the ClickHouse design it combines). Map: `docs/features/analytics-hi
   the console says it (System, `SyncedAgo`). A look opens 16 new connections (`client.reconnect`; the
   client has a pool of its own, as clickhouse-connect's is shared) and compares where each server's
   `executions` lives: its own (`…MergeTree`: any second server is a split) or a Keeper path and
-  replica name, macros filled by `getMacro` (`system.replicas`/`macros` need a grant the writer lacks).
+  replica name, macros filled by `getMacro`, `{uuid}` by the table's own (`system.replicas`/`macros` need a grant the writer lacks).
   `Shared…` engines (ClickHouse Cloud), no table and a failed query are never a split. Looked before
-  the first send, after any failure and every 5 minutes; once split, 64 connections must agree before
-  it copies again. Misses by chance: two equal servers 1 look in 32 768, one that gets a tenth of the
+  the first send, after any failure and before a batch when the last look is 5 minutes old (an idle
+  sync asks nothing); once split, 64 connections must agree before it copies again, or 10 looks in a
+  row have failed to finish (`analytics_split_unchecked`, a warning then). Misses by chance: two equal servers 1 look in 32 768, one that gets a tenth of the
   connections 1 in 5; a balancer that pins a host to one server is never seen. Rows already spread
   are not merged.
 - **The purge waits for it** (`content_dedup_scheduler`, `AnalyticsHold`): an ended run not yet

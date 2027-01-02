@@ -57,6 +57,18 @@ def test_two_installations_that_name_their_replica_alike_are_split() -> None:
     assert found(behind(one, other, cluster="c")).split_over == ["host-1-a", "host-other"]
 
 
+DEFAULT_PATH = "ReplicatedReplacingMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}', s)"
+
+
+def test_the_default_keeper_path_is_compared_too() -> None:
+    """A Replicated database's tables are made so; no server has a macro named uuid."""
+    one, same, other = (of(s, r, engine=DEFAULT_PATH) for s, r in ("1a", "1b", "2a"))
+    assert found(behind(one, same)) == Look(CONNECTIONS, [])
+    assert found(behind(one, other)).split_over == ["host-1-a", "host-2-a"]
+    same.table_uuid = "t2"  # a table of the same name, made on its own
+    assert found(behind(one, same)).split_over == ["host-1-a", "host-1-b"]
+
+
 @pytest.mark.parametrize(
     "engines",
     [

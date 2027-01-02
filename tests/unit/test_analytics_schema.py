@@ -196,6 +196,20 @@ class TestClient:
         connect(settings(url="http://near"))
         assert seen["pool_mgr"].proxy is None
 
+    def test_a_refused_connect_keeps_no_connections(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: Dict[str, Any] = {}
+
+        def refuse(**kwargs: Any) -> object:
+            seen.update(kwargs)
+            kwargs["pool_mgr"].connection_from_url("http://ch")
+            raise PermissionError("wrong password")
+
+        monkeypatch.setattr(clickhouse_connect, "get_client", refuse)
+        before = len(httputil.all_managers)
+        with pytest.raises(PermissionError):
+            connect(settings(url="http://ch"))
+        assert len(httputil.all_managers) == before and len(seen["pool_mgr"].pools) == 0
+
     def test_reconnect_opens_a_new_connection_and_close_keeps_none(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
