@@ -539,6 +539,20 @@ class TestPerRecord:
         await dest.send([{"id": 1}, {"id": 2}, {"id": 3}])
         assert [(c["url"][-1], c["json"]["id"]) for c in calls] == [("1", 1), ("2", 2), ("3", 3)]
 
+    @pytest.mark.parametrize(
+        "body, kept",
+        [
+            (lambda r: r, False),
+            (lambda r: r["data"], False),
+            (lambda r: r["data"]["x"], False),
+            (lambda r: {"x": r["data"]["x"]}, True),
+        ],
+    )
+    def test_a_large_part_of_the_record_is_not_held_twice(self, body, kept):
+        dest = api_destination(url="https://api.example.com", per_record=True, body=body)
+        [request] = dest._build_requests([{"data": {"x": "x" * 70_000}}])
+        assert (request.body.content is not None) is kept
+
     async def test_a_body_value_is_sent_with_every_record(self, mock_response):
         dest = api_destination(
             url="https://api.example.com/u/{id}", per_record=True, body={"state": "{done}"}
@@ -579,6 +593,10 @@ class TestPerRecord:
         assert place(lambda r: r["x"], record) == place(lambda r: r["x"], {"x": 1, "z": 9})
         assert place(lambda r: {"a": 1, "b": 2}, 0) == place(lambda r: {"b": 2, "a": 1}, 0)
         assert place(lambda r: b"1", 0) == place(lambda r: b"1", 1)
+        # Keys that cannot be sorted together are sent, so they are told apart too.
+        assert place(lambda r: {None: r["x"], "a": 1}, record) != place(
+            lambda r: {None: r["y"], "a": 1}, record
+        )
         assert place(lambda r: r["nope"], record) is None  # the send says it
         assert place(lambda r: r["x"], record, dedup_identity="mine") is None
         assert place(None, record) is None

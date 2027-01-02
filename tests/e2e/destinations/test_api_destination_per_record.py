@@ -54,8 +54,10 @@ def run_key() -> str:
     return f"per-record-{uuid.uuid4().hex[:10]}"
 
 
-def _run_and_wait(manager: httpx.Client, params: Dict[str, Any]) -> Dict[str, Any]:
-    resp = manager.post("/run", json={"pipeline_name": PIPELINE_NAME, "runtime_params": params})
+def _run_and_wait(
+    manager: httpx.Client, params: Dict[str, Any], pipeline: str = PIPELINE_NAME
+) -> Dict[str, Any]:
+    resp = manager.post("/run", json={"pipeline_name": pipeline, "runtime_params": params})
     assert resp.status_code == 202, f"/run failed {resp.status_code}: {resp.text}"
     execution_id = resp.json()["execution_id"]
     deadline = time.time() + MAX_WAIT
@@ -146,7 +148,52 @@ class TestPerRecordDelivery:
         )
 
         assert stats["state"] == "completed", stats
-        assert [r["body"] for r in _items(run_key)["received"]] == [{"same": True}] * 20
+        # Each of the 2 jobs sends 10 records, and its first one (the same object) again.
+        assert [r["body"] for r in _items(run_key)["received"]] == [{"same": True}] * 22
+
+    def test_a_body_value_is_sent_with_every_record(self, manager, run_key):
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 10, "batch_size": 10, "body": "value"}
+        )
+
+        assert stats["state"] == "completed", stats
+        received = _items(run_key)["received"]
+        assert sorted(_ids(received)) == list(range(1, 11))
+        assert all(request["body"] == {"state": "done"} for request in received), received
+
+    @pytest.mark.parametrize(
+        "params", [{"body": "per_job"}, {"body": "function", "use_body_field": True}]
+    )
+    def test_a_body_that_cannot_be_meant_fails_with_nothing_sent(self, manager, run_key, params):
+        stats = _run_and_wait(manager, {"run": run_key, "count": 10, "batch_size": 10, **params})
+
+        assert stats["state"] == "failed", stats
+        assert _items(run_key)["received"] == []
+
+    def test_query_parameters_of_the_record_stay_out_of_its_body(self, manager, run_key):
+        stats = _run_and_wait(
+            manager, {"run": run_key, "count": 10, "batch_size": 10, "body": "params"}
+        )
+
+        assert stats["state"] == "completed", stats
+        received = _items(run_key)["received"]
+        assert len(received) == 10
+        assert all(r["job"] == "from-record" for r in received), received
+        assert all(set(r["body"]) == {"id", "name"} for r in received), received
+
+    def test_what_a_body_function_sends_counts_for_duplicates(self, manager, run_key):
+        def sent(part: str) -> List[Dict[str, Any]]:
+            before = len(_items(run_key)["received"])
+            stats = _run_and_wait(
+                manager, {"run": run_key, "part": part}, "e2e_api_body_dedup_test"
+            )
+            assert stats["state"] == ("failed" if part == "nope" else "completed"), stats
+            return [r["body"] for r in _items(run_key)["received"][before:]]
+
+        assert [set(body) for body in sent("name")] == [{"name"}] * 10
+        assert [set(body) for body in sent("id")] == [{"id"}] * 10  # another part: not a duplicate
+        assert sent("name") == []  # the same again is
+        assert sent("nope") == []  # no such field: the job fails with nothing sent
 
 
 class TestPerRecordConcurrency:

@@ -619,11 +619,14 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         if self._body_fn is None or self.dedup_identity is not None:
             return None
         try:
-            made = self._body_fn(record)
-            body = made if isinstance(made, bytes) else json.dumps(made, sort_keys=True).encode()
+            # What the send would write, or refuse: then only its keys are put in order.
+            body = encode_body(self._body_fn(record))
+            sent = body.encoded()
+            if body.is_json:
+                sent = json.dumps(json.loads(sent), sort_keys=True).encode()
         except Exception:  # the send says it, with the record's position
             return None
-        return hashlib.sha256(body).hexdigest()
+        return hashlib.sha256(sent).hexdigest()
 
     def _record_payload(self, record: Any, at: RecordAt) -> Any:
         """What ``record``'s request sends, before encoding; None: no body."""
@@ -646,10 +649,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         for index, record in enumerate(records):
             at = RecordAt(_OWNER, index, total)
             payload = self._record_payload(record, at)
-            # A function may fill and return one object for every record. A part of the record
-            # itself is its own, and not held twice when it is large.
-            parts = cast(Dict[str, Any], record).values() if isinstance(record, dict) else ()
-            keep = self._body_fn is not None and not any(payload is part for part in parts)
+            keep = self._body_fn is not None and not _is_part_of(record, payload)
             requests.append(
                 _Request(
                     # The body first: a record with two faults is told of that one.
@@ -937,6 +937,17 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         return f"{self._connection_key()}|{self.config['health_check_enabled']}"
 
 
+def _is_part_of(record: Any, payload: Any) -> bool:
+    """Whether a body function returned the record, a field of it or of its ``data`` (where
+    the built-in sources put a row). That is the record's own, so it need not be held twice
+    when it is large; anything else may be one object, filled anew for each record."""
+    fields = cast(Dict[str, Any], record) if isinstance(record, dict) else {}
+    data = fields.get("data")
+    row = cast(Dict[str, Any], data) if isinstance(data, dict) else {}
+    parts: List[Any] = [record, *fields.values(), *row.values()]
+    return any(payload is part for part in parts)
+
+
 def _check_header(name: Any, value: Any, at: RecordAt) -> None:
     if not isinstance(name, str) or not isinstance(value, str):
         raise ValueError(f"api_destination: headers on {at} must map str to str")
@@ -1028,8 +1039,9 @@ def api_destination(
         )                          # and "query" is left out of the body
 
     Per-record mode needs no ``dedup_identity``, unless ``body=`` holds something that
-    changes on every run: what it sends counts there too. Up to 16 requests are in flight at once (``TRANSFORM_CONCURRENCY``; inside a
-    ``@destination(per_record=True)`` its ``concurrency``), so they may land out of order. Each
+    changes on every run: what it sends counts there too. Up to 16 requests are in flight at
+    once (``TRANSFORM_CONCURRENCY``; inside a ``@destination(per_record=True)`` its
+    ``concurrency``), so they may land out of order. Each
     request has ``retry_config``'s attempts to itself, and a record already accepted is not
     sent again within the job. A job that runs again (``job_retry``, ``/retry-failed``)
     sends every record again: make the endpoint idempotent (PUT/upsert) when that matters.
