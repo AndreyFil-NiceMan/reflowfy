@@ -21,7 +21,7 @@ describe('Errors on the mock', () => {
     const permanent = rowOf('PermanentDestinationError')
     expect(permanent).toHaveTextContent('never retried')
     expect(within(permanent).getByRole('link', { name: 'customer_sync' })).toHaveAttribute('href', '/pipelines/customer_sync')
-    expect(within(permanent).getByRole('link', { name: /^\d+ runs?$/ })).toHaveAttribute('href', '/executions?pipeline=customer_sync&jobs=failed')
+    expect(within(permanent).getByRole('link', { name: 'All runs with failed jobs' })).toHaveAttribute('href', '/executions?pipeline=customer_sync&jobs=failed')
     await user.click(within(permanent).getByRole('link', { name: /Open a failing job/ }))
     expect(router.state.location.pathname).toBe('/errors')
     expect(router.state.location.search).toMatch(/^\?run=[\w-]+&view=errors&job=/)
@@ -303,8 +303,8 @@ describe('Errors with history on', () => {
     await renderAt('/errors')
     await onSource('live')
     await waitFor(() => expect(rowOf('KeyError')).toHaveTextContent(/· \d+ runs?/))
-    expect(within(rowOf('KeyError')).queryByRole('link', { name: /^\d+ runs?$/ })).toBeNull()
-    expect(within(rowOf('DestinationError')).getByRole('link', { name: /^\d+ runs?$/ })).toBeInTheDocument()
+    expect(within(rowOf('KeyError')).queryByRole('link', { name: 'All runs with failed jobs' })).toBeNull()
+    expect(within(rowOf('DestinationError')).getByRole('link', { name: 'All runs with failed jobs' })).toBeInTheDocument()
   })
 
   it('reads again while it is open, and keeps the table when that fails', async () => {

@@ -2,9 +2,9 @@
 import { useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, CircleAlert, List, Pause } from 'lucide-react'
-import { pipelineSummaries, dailyRuns, skipReasons, slowestSteps } from '../api/analytics'
+import { dailyRuns, skipReasons, slowestSteps } from '../api/analytics'
 import { errorsExplorer } from '../api/errorsOfRuns'
-import { rangeAllowed, type RangeKey } from '../lib/range'
+import { rangeAllowed, rereadAfter, type RangeKey } from '../lib/range'
 import * as historyRead from '../api/history'
 import type { LastRuns } from '../api/lastRuns'
 import type { PipelineHistory as Rates } from '../api/schema'
@@ -12,7 +12,7 @@ import { serverNow } from '../api/client'
 import { useErrors, useExecutionPage, useMaxRangeDays, useStore } from '../api/store'
 import { EVERY_RUN } from '../api/executionQuery'
 import type { Execution, Pipeline } from '../api/types'
-import { useHistory } from '../api/useHistory'
+import { useHistory, type HistoryRead } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
 import { ago, countdown, cronText, dayClock, duration, num, plural, rate, scheduleOf, stepModeLabel, triggerLabel } from '../lib/format'
@@ -20,6 +20,7 @@ import { limitText } from '../lib/limits'
 import { lastRunState, nextSchedule, noRoute, type LastRun } from '../lib/pipelines'
 import { endOf, lengthOf, startOf, startedAt } from '../lib/timeline'
 import { CopyText, Empty, JobBars, JobsCell, Skeleton, StateBadge, TimeText } from './bits'
+import { DayNotRead } from './DayNotRead'
 import { ConnectorIcon, StepIcon } from './ConnectorIcon'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from './levels'
 import { LoadProblems } from './LoadProblems'
@@ -40,15 +41,22 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 /** Its recent runs: the rates are over all of them. */
 const RUNS_READ = 50
 const SKIPS_SHOWN = 8
+const ERRORS_SHOWN = 4
 
 const TABS = ['overview', 'runs', 'performance', 'schedules', 'configuration']
 
-/** `lastRuns`: as the list shows them, so the two agree. */
-export function PipelinePanel({ name, lastRuns, onClose }: { name: string | undefined; lastRuns: LastRuns; onClose: () => void }) {
+/** What the list read, and its range: the panel over it reads none of it again, so the two agree. */
+interface OfList {
+  lastRuns: LastRuns
+  past: HistoryRead<Map<string, Rates>>
+  range: RangeKey
+}
+
+export function PipelinePanel({ name, onClose, ...list }: OfList & { name: string | undefined; onClose: () => void }) {
   const { pathname, search } = useLocation()
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))
   const problems = useStore((s) => s.problems)
-  const last = lastRuns.of.get(name ?? '')?.last
+  const last = list.lastRuns.of.get(name ?? '')?.last
   return (
     <Drawer
       open={name !== undefined}
@@ -71,7 +79,7 @@ export function PipelinePanel({ name, lastRuns, onClose }: { name: string | unde
       }
     >
       {p ? (
-        <Body key={p.name} p={p} lastRuns={lastRuns} />
+        <Body key={p.name} p={p} {...list} />
       ) : (
         <>
           <Empty title={`No pipeline named ${name}`}>{problems.length === 0 ? 'No file of the project registers it.' : 'It may be in one of the files that did not load.'}</Empty>
@@ -84,7 +92,7 @@ export function PipelinePanel({ name, lastRuns, onClose }: { name: string | unde
   )
 }
 
-function Body({ p, lastRuns }: { p: Pipeline; lastRuns: LastRuns }) {
+function Body({ p, lastRuns, past, range }: OfList & { p: Pipeline }) {
   const [params, change] = useAddressParams()
   const page = useExecutionPage({ ...EVERY_RUN, pipelines: [p.name] }, RUNS_READ)
   const tab = TABS.find((t) => t === params.get('tab')) ?? 'overview'
@@ -107,7 +115,7 @@ function Body({ p, lastRuns }: { p: Pipeline; lastRuns: LastRuns }) {
         <TabsTrigger value="configuration">Configuration</TabsTrigger>
       </TabsList>
       <TabsContent value="overview" className="grid gap-5">
-        <Overview p={p} page={page} last={last} noRuns={noRuns} none={none} showRuns={() => show('runs')} />
+        <Overview p={p} page={page} last={last} noRuns={noRuns} none={none} past={past} range={range} showRuns={() => show('runs')} />
       </TabsContent>
       <TabsContent value="runs" className="grid gap-5">
         <Runs p={p} page={page} noRuns={noRuns} />
@@ -142,12 +150,17 @@ const parts = (summary: string) => {
   return { first, rest: rest.join(' · ') }
 }
 
-function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page: RunsPage; last: LastRun | undefined; noRuns: string; none: string; showRuns: () => void }) {
+interface OverviewProps extends Omit<OfList, 'lastRuns'> {
+  p: Pipeline
+  page: RunsPage
+  last: LastRun | undefined
+  noRuns: string
+  none: string
+  showRuns: () => void
+}
+
+function Overview({ p, page, last, noRuns, none, past, range, showRuns }: OverviewProps) {
   const { history } = useLevel()
-  const maxDays = useMaxRangeDays()
-  const range: RangeKey = rangeAllowed('7d', history, maxDays) ? '7d' : '24h'
-  const pipelines = useStore((s) => s.pipelines)
-  const past = useHistory(`pipelines ${range}`, () => historyRead.pipelines(range, maxDays), () => pipelineSummaries(pipelines, range), history, () => 30_000)
   const of: Rates | undefined = past.data?.get(p.name)
   const now = serverNow()
   // Postgres keeps a failed run longer than the others: the newest it holds may not be the last. A run
@@ -188,7 +201,7 @@ function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page
         />
         {history && (
           <Fact
-            name={`Succeeded, ${range === '7d' ? '7 days' : '24 h'}`}
+            name={`Runs succeeded, ${range === '7d' ? '7 days' : '24 h'}`}
             value={of && of.runs > 0 ? rate(of.success_rate) : '—'}
             note={past.error && !past.data ? 'Could not be read' : of ? plural(of.runs, 'run') : past.loading ? 'Reading' : 'No finished run'}
           />
@@ -436,15 +449,16 @@ function PipelineHistory({ p }: { p: Pipeline }) {
         historyRead.skipReasons(name, range, maxDays),
         historyRead.pipelineErrors(name, range, maxDays),
       ])
-      return { days, steps, skips, errors: errors.slice(0, 4) }
+      return { days, steps, skips, errors }
     },
     () => ({
       days: dailyRuns(p, range),
       steps: slowestSteps(p, range),
       skips: skipReasons(p, range),
-      errors: errorsExplorer(executions, range).filter((r) => r.pipelines.includes(name)).slice(0, 4),
+      errors: errorsExplorer(executions, range).filter((r) => r.pipelines.includes(name)),
     }),
     history,
+    () => rereadAfter(range),
   )
   if (!history) {
     return (
@@ -484,10 +498,13 @@ function PipelineHistory({ p }: { p: Pipeline }) {
   const { days, steps, skips, errors } = read.data
   const totalJobs = days.reduce((a, d) => a + d.jobs, 0)
   const totalFailed = days.reduce((a, d) => a + d.failed, 0)
+  const allErrors = `/errors?${new URLSearchParams({ pipeline: name, range })}`
+  const moreErrors = errors.slice(ERRORS_SHOWN)
   const maxP95 = Math.max(1, ...steps.map((s) => s.p95_ms))
   return (
     <>
       {bar}
+      <DayNotRead what="The history" error={read.error} again />
       <div className="grid gap-5">
         <Card render={<section />} aria-labelledby="h-steps">
           <CardHeader>
@@ -568,7 +585,7 @@ function PipelineHistory({ p }: { p: Pipeline }) {
             <CardHeader>
               <CardTitle><h3 id="h-perr">Top errors</h3></CardTitle>
               <CardAction>
-                <Link to={`/errors?${new URLSearchParams({ pipeline: name, range })}`} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+                <Link to={allErrors} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
                   All errors <ArrowRight />
                 </Link>
               </CardAction>
@@ -577,7 +594,7 @@ function PipelineHistory({ p }: { p: Pipeline }) {
               <p className="empty">No failed job in this range.</p>
             ) : (
               <ul className="err-list">
-                {errors.map((r) => (
+                {errors.slice(0, ERRORS_SHOWN).map((r) => (
                   <li key={r.error_type}>
                     <span className="error-type">
                       <i aria-hidden="true" />
@@ -588,6 +605,13 @@ function PipelineHistory({ p }: { p: Pipeline }) {
                   </li>
                 ))}
               </ul>
+            )}
+            {moreErrors.length > 0 && (
+              <p className="empty">
+                <Link to={allErrors} className="text-link hover:underline">
+                  {plural(moreErrors.length, 'more type')}, {plural(moreErrors.reduce((n, r) => n + r.failed_jobs, 0), 'job')}
+                </Link>
+              </p>
             )}
           </Card>
         </div>

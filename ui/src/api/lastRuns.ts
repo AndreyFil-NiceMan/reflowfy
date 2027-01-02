@@ -1,7 +1,7 @@
 // The last run of every pipeline, from everything that may know of one. No store has them all: the
 // list in hand is the newest 200, Postgres purges a finished run after a day, and the history
 // starts when it was turned on.
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { PipelineRuns } from '../lib/pipelines'
 import { isOpen } from '../lib/states'
 import { startedAt } from '../lib/timeline'
@@ -33,27 +33,19 @@ export function useLastRuns(): LastRuns {
   const asked = useStore((s) => s.history_asked)
   const history = useStore((s) => s.level !== 'live')
   const maxDays = useMaxRangeDays()
-  const [read, setRead] = useState<{ rows: Execution[] | null; error: string | null }>({ rows: null, error: null })
-  useEffect(() => {
-    if (!liveMode) return
-    let alive = true
-    const ask = () =>
-      void live.read.lastRuns().then(
-        (rows) => alive && setRead({ rows: rows.map((r) => live.toExecution(r, undefined, nobody, nobody)), error: null }),
-        (err: unknown) => alive && setRead((was) => ({ ...was, error: err instanceof Error ? err.message : 'The API did not answer.' })),
-      )
-    ask()
-    const t = window.setInterval(() => !document.hidden && ask(), AGAIN)
-    return () => {
-      alive = false
-      window.clearInterval(t)
-    }
-  }, [liveMode])
+  // One read at a time, as `useHistory` asks: an older answer never comes after a newer one.
+  const read = useHistory(
+    'last runs in Postgres',
+    async () => (await live.read.lastRuns()).map((r) => live.toExecution(r, undefined, nobody, nobody)),
+    () => null,
+    liveMode,
+    () => AGAIN,
+  )
   const past = useHistory(`last runs ${maxDays}`, () => historyRead.pipelines(null, maxDays), () => null, liveMode && history, (data) => (data ? 60_000 : AGAIN))
-  const of = useMemo(() => lastRuns([...executions, ...(read.rows ?? [])], past.data, schedules), [executions, read.rows, past.data, schedules])
+  const of = useMemo(() => lastRuns([...executions, ...(read.data ?? [])], past.data, schedules), [executions, read.data, past.data, schedules])
   return {
     of,
-    known: !liveMode || (read.rows !== null && asked && (!history || past.data !== null)),
+    known: !liveMode || (read.data !== null && asked && (!history || past.data !== null)),
     error: read.error ?? past.error,
     none: history ? `No run in ${maxDays === 1 ? 'a day' : `${maxDays} days`}` : 'Never run',
   }

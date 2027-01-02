@@ -4,6 +4,10 @@ import { plural } from './format'
 export type RangeKey = '24h' | '7d' | '30d'
 export const RANGE_HOURS: Record<RangeKey, number> = { '24h': 24, '7d': 168, '30d': 720 }
 
+/** How long after an answer a page that stays open reads its range again: a day as often as the
+ * rest of the console, more rarely. */
+export const rereadAfter = (range: RangeKey): number => (range === '24h' ? 15_000 : 60_000)
+
 /** History is kept 30 days by default (`max_range_days` of `/analytics/status` says how far a
  * read may go back); Postgres keeps finished runs about a day. */
 export function rangeAllowed(range: RangeKey, hasHistory: boolean, maxDays = 30): boolean {
