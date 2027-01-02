@@ -67,8 +67,8 @@ pyright rejects a one-argument function or one returning `None`. A hand-written
   acquires it per request, so `concurrency` caps requests across **all** groups together (it
   used to multiply: groups × each destination's own `concurrency`).
 - **Advice.** A job of `ADVICE_MIN_RECORDS` (10)+ records that built one destination per record
-  logs a warning once per record destination per process (`destination_per_record`): per-record
-  values belong in templates (encoding, grouping).
+  logs a warning once per record destination per process (`destination_per_record`), unless they
+  differ in `body` alone: per-record values belong in templates (encoding, grouping).
 - **Worker:** dedup hashes each record against **its own** destination
   (`destination_identity(d)` for each `d` in `destination.destinations_for(record)`), so one record
   to two topics is
@@ -119,7 +119,7 @@ the job; an optional one is logged and counted — `destinations_failed_optional
 `stats`, present (like `destinations`) only for a record destination. No new metric: a
 destination is not a low-cardinality label, and the job's own outcome is still `completed`.
 Like any record destination it is **not** re-resolved after dedup drops records, so an
-`api_destination` whose body carries the records belongs in `per_record=True` mode there.
+`api_destination` whose body carries the records belongs in a `@destination(per_record=True)` there.
 `fan_out` and `PermanentDestinationError` are exported from `reflowfy` (also importable from
 `reflowfy.destinations.fan_out` / `.base`). Tests: `tests/unit/test_fan_out.py`.
 

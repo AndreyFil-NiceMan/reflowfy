@@ -5,7 +5,7 @@ and every record goes to each destination::
 
     def define_destination(self, records, runtime_params):
         archive = kafka_destination(bootstrap_servers=..., topic="orders-archive")
-        audit = api_destination(url="https://audit.example.com/events", per_record=True)
+        audit = api_destination(url="https://audit.example.com/events", body=records)
         return fan_out(archive, audit, optional=[audit])
 
 A ``@destination(per_record=True)`` may be one of them: each record goes where it
@@ -107,6 +107,11 @@ class FanOut(RecordDestination):
             return None
         return [(d, id(d) in self._optional) for d in self._targets]
 
+    def check_for_the_job(self) -> None:
+        """Its destinations': each gets the whole job's records."""
+        for target in self._targets:
+            target.check_for_the_job()
+
     async def _targets_of(
         self,
         records: List[Any],
@@ -189,8 +194,12 @@ def as_destination(produced: Any) -> Any:
     own or in the list.
     """
     if isinstance(produced, (list, tuple)):
-        return fan_out(*cast(Sequence[Any], produced))
-    return _built(produced)
+        built: Any = fan_out(*cast(Sequence[Any], produced))
+    else:
+        built = _built(produced)
+    if isinstance(built, BaseDestination):
+        built.check_for_the_job()
+    return built
 
 
 def _built(produced: Any) -> Any:

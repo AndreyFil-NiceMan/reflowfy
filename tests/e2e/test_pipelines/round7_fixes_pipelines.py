@@ -46,6 +46,7 @@ from tests.e2e.test_pipelines.framework_gaps_pipelines import (
     gap_destination,
     gap_url,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 #: The mock HTTP server's host, on a port nothing listens on: a connection is refused.
 UNREACHABLE_HOST = httpx.URL(MOCK_BASE).host
@@ -124,14 +125,15 @@ class R7Unreachable(AbstractPipeline[R7Params]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: R7Params) -> Any:
-        return api_destination(
-            url=(
-                f"http://r7user:r7secret@{UNREACHABLE_HOST}:{UNREACHABLE_PORT}"
-                "/r7/private/{id}?token=r7tok"
-            ),
-            per_record=True,
-            health_check_enabled=runtime_params.get("scenario") == "health",
-            retry_config=FAST_RETRY,
+        return each_record(
+            api_destination(
+                url=(
+                    f"http://r7user:r7secret@{UNREACHABLE_HOST}:{UNREACHABLE_PORT}"
+                    "/r7/private/{id}?token=r7tok"
+                ),
+                health_check_enabled=runtime_params.get("scenario") == "health",
+                retry_config=FAST_RETRY,
+            )
         )
 
 

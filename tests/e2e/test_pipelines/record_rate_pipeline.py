@@ -4,7 +4,7 @@ record_rate_limit: records sent per minute, applied by the worker as it sends.
 Generated records go to the destination ``dest`` names, at ``record_rate_limit`` (600 a
 minute, 10 a second, unless ``/run`` overrides it):
 
-- ``api``: ``api_destination(per_record=True)``, one ``PUT /items/<run>/<id>`` per record to
+- ``api``: ``api_destination`` per record, one ``PUT /items/<run>/<id>`` per record to
   the mock webhook server, which stamps when each arrived (one token per request);
 - ``kafka``: the ``e2e-kafka-concurrency`` topic, each record stamped with ``run`` (sent in
   slices of about a second's worth);
@@ -40,6 +40,7 @@ from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.console import console_destination
 from reflowfy.destinations.kafka import kafka_destination
 from tests.e2e.test_pipelines.sources import e2e_mock
+from tests.e2e.test_pipelines.each_record import each_record
 
 MOCK_BASE_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091/webhook").removesuffix("/webhook")
 KAFKA_BOOTSTRAP_SERVERS = os.getenv(
@@ -97,12 +98,13 @@ class ItemsOneByOne(BaseDestination):
 
 def _items(run: str) -> BaseDestination:
     """One ``PUT /items/<run>/<id>`` per record to the mock webhook server."""
-    return api_destination(
-        url=f"{MOCK_BASE_URL}/items/{run}/{{id}}",
-        method="PUT",
-        auth_type="bearer",
-        auth_token=TOKEN,
-        per_record=True,
+    return each_record(
+        api_destination(
+            url=f"{MOCK_BASE_URL}/items/{run}/{{id}}",
+            method="PUT",
+            auth_type="bearer",
+            auth_token=TOKEN,
+        )
     )
 
 
@@ -136,15 +138,11 @@ class E2ERecordRatePipeline(AbstractPipeline[RecordRateParams]):
             return ItemsOneByOne(run)
         if dest == "fan_out":
             return [_items(run), _items(f"{run}-b")]
+        if dest == "api":
+            return _items(run)
         return api_destination(
-            url=(
-                f"{MOCK_BASE_URL}/items/{run}/{{id}}"
-                if dest == "api"
-                else f"{MOCK_BASE_URL}/webhook"
-            ),
-            method="PUT" if dest == "api" else "POST",
+            url=f"{MOCK_BASE_URL}/webhook",
             auth_type="bearer",
             auth_token=TOKEN,
-            per_record=dest == "api",
-            body=None if dest == "api" else {"records": records},
+            body={"records": records},
         )

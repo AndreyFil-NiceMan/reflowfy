@@ -46,9 +46,9 @@ class TestDestinations:
             )
 
     def test_a_per_record_api_builds_its_urls(self) -> None:
-        api_destination(url="http://h/{id}", per_record=True).check_messages(RECORDS)
+        api_destination(url="http://h/{id}").for_each_record().check_messages(RECORDS)
         with pytest.raises(TemplateError, match="url placeholder {tenant}"):
-            api_destination(url="http://h/{tenant}", per_record=True).check_messages(RECORDS)
+            api_destination(url="http://h/{tenant}").for_each_record().check_messages(RECORDS)
 
     def test_a_batch_api_and_others_build_nothing(self) -> None:
         api_destination(url="http://h/x", body={"n": 2}).check_messages(RECORDS)

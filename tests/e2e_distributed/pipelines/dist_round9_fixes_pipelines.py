@@ -52,6 +52,7 @@ from reflowfy import (
     kafka_destination,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 QUICK_RETRY = RetryConfig(max_attempts=2, min_wait_seconds=0.1, max_wait_seconds=0.5, multiplier=1)
@@ -68,11 +69,12 @@ def _per_record(runtime_params: Any, run: str, /, key: str = "id", **options: An
     """One ``PUT /record/<run>/<id>`` per record, the record as the body. ``key`` is the
     record's id field (``data.id`` for a source's rows, which come as ``{"data": row}``)."""
     options.setdefault("retry_config", QUICK_RETRY)
-    return api_destination(
-        url=f"{_sink(runtime_params)}/record/{run}/{{{key}}}",
-        method="PUT",
-        per_record=True,
-        **options,
+    return each_record(
+        api_destination(
+            url=f"{_sink(runtime_params)}/record/{run}/{{{key}}}",
+            method="PUT",
+            **options,
+        )
     )
 
 

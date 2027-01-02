@@ -415,7 +415,7 @@ def test_the_charts_raw_password_in_the_url_connects_the_workers_job_store(
 ALL_FAIL = """
 from typing import Any, List
 
-from reflowfy import PushPipeline, RuntimeParams, api_destination
+from reflowfy import PushPipeline, RuntimeParams, api_destination, destination
 
 
 class DistRvaAllFail(PushPipeline[RuntimeParams]):
@@ -427,7 +427,11 @@ class DistRvaAllFail(PushPipeline[RuntimeParams]):
 
     def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
         # No pushed record has a "tenant": every job fails before its request.
-        return api_destination(url="SINK/record/rva-all-fail/{tenant}", per_record=True)
+        @destination(per_record=True)
+        def each(record: Any, params: Any) -> Any:
+            return api_destination(url="SINK/record/rva-all-fail/{tenant}")
+
+        return each
 """
 
 

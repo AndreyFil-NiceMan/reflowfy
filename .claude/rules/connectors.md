@@ -13,10 +13,10 @@ paths:
 `define_destination(records, params)` runs once per job and returns one destination; the
 worker calls `send(records)` once. `kafka_destination` already writes one message per
 record. `api_destination` by default sends **one request per job** with `body=` verbatim
-(build it from `records`). `api_destination(url=".../users/{user_id}", per_record=True)`
-works like Kafka instead: one request per record, the record as the body (`body_field="x"`
-sends only `record["x"]`), and `{field}` placeholders in the URL filled
-from each record, URL-encoded (a missing field, a None in the path, or a segment that becomes
+(build it from `records`). Returned from a `@destination(per_record=True)` function it works
+like Kafka instead: one request per record, with `body` (`body=record["x"]`; `None` sends none),
+or the record when no `body` is given (`body_field="x"`: only `record["x"]`; GET and HEAD send
+none), and `{field}` placeholders in the URL filled from each record, URL-encoded (a missing field, a None in the path, or a segment that becomes
 `.` or `..` fails the job, not retried). An endpoint should still be idempotent: a job run
 again sends its records again. Errors name the record's
 position (`record 2 of 3: HTTP 404 …`), never its contents. Query params are per record
@@ -25,9 +25,15 @@ alone keeps the value's type, so a list repeats the param; httpx does the encodi
 `params_field="query"` merges the dict in `record["query"]` over `params` (`None` value
 removes a key) and leaves that field out of the body. Same failure rule as the URL: a
 missing placeholder field or a non-dict `params_field` fails the job before its request.
-Without `per_record=True` a placeholder raises when the destination is built, and a POST/PUT/PATCH
-with no body logs `api_request_without_body` once per method and host. Its `identity_config()` is
-the whole config. No `dedup_identity` needed: the records are not
+It has no `per_record=` of its own (removed 2027-01): the router asks every destination it is given
+for `for_each_record()`, and `as_destination` asks what `define_destination` returned
+`check_for_the_job()`, which raises for a placeholder, `body_field`, `params_field` or a `headers`
+function. With `body=record["x"]` each record has a destination of its own, so the router's
+`check_records` builds every request before the first is sent, and errors name the place in the
+job (`records_at`), not "record 1 of 1". `for_each_record` is a **copy**, kept on the original: one built once may be a whole
+job's elsewhere. Outside a router a POST/PUT/PATCH with no body logs `api_request_without_body` once per method and host. Its `identity_config()` is
+the whole config, with `per_record` true only when the record itself is the body: what was sent
+before the parameter went keeps its hash. No `dedup_identity` needed: the records are not
 in the config.
 
 **Errors (behaviour change, 2026-11).** A redirect (never followed) or a 4xx other than 408/425/429 raises

@@ -43,6 +43,7 @@ from tests.e2e.test_pipelines.framework_gaps_pipelines import (
     gap_destination,
     gap_url,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 MOCK_API_URL = os.getenv("MOCK_API_URL", "http://reflofy-e2e-mock-api:8092")
 #: A step retry that would retry a request httpx refuses, were it not permanent.
@@ -252,9 +253,10 @@ class R5Health(AbstractPipeline[R5HealthParams]):
     def define_destination(self, records: List[Any], runtime_params: R5HealthParams) -> Any:
         run = runtime_params.get("run", "x")
         status = runtime_params.get("head_status", 200)
-        return api_destination(
-            url=f"{gap_url(run, 'health')}?head_status={status}",
-            per_record=True,
-            headers={"X-R5-Run": run},  # a client of its own: a health result of its own
-            retry_config=FAST_RETRY,
+        return each_record(
+            api_destination(
+                url=f"{gap_url(run, 'health')}?head_status={status}",
+                headers={"X-R5-Run": run},  # a client of its own: a health result of its own
+                retry_config=FAST_RETRY,
+            )
         )

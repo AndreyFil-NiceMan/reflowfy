@@ -53,6 +53,7 @@ from reflowfy import (
     RuntimeParams,
     api_destination,
     console_destination,
+    destination,
     fan_out,
     job,
     kafka_destination,
@@ -122,10 +123,14 @@ class R32aOptional(PushPipeline[R32aRunParams]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: R32aRunParams) -> Any:
-        kept = api_destination(url=_gap(runtime_params, "kept"), per_record=True)
-        refused = api_destination(
-            url=f"{_gap(runtime_params, 'refused')}?status=400", per_record=True
-        )
+        @destination(per_record=True)
+        def kept(record: Any, params: Any) -> Any:
+            return api_destination(url=_gap(runtime_params, "kept"))
+
+        @destination(per_record=True)
+        def refused(record: Any, params: Any) -> Any:
+            return api_destination(url=f"{_gap(runtime_params, 'refused')}?status=400")
+
         return fan_out(kept, refused, optional=[refused])
 
 
@@ -263,7 +268,11 @@ class R32aSends(PushPipeline[R32aRunParams]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: R32aRunParams) -> Any:
-        return api_destination(url=_gap(runtime_params, "sent"), per_record=True)
+        @destination(per_record=True)
+        def each(record: Any, params: Any) -> Any:
+            return api_destination(url=_gap(runtime_params, "sent"))
+
+        return each
 """
 
 

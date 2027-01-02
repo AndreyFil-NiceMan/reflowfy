@@ -159,6 +159,7 @@ from reflowfy import (
     RuntimeParams,
     api_destination,
     console_destination,
+    destination,
     fan_out,
 )
 
@@ -179,7 +180,11 @@ class GaPush(PushPipeline[GaParams]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: GaParams) -> Any:
-        return api_destination(url=_gap(runtime_params, "push"), per_record=True)
+        @destination(per_record=True)
+        def each(record: Any, params: Any) -> Any:
+            return api_destination(url=_gap(runtime_params, "push"))
+
+        return each
 
 
 class GaUnhealthy(PushPipeline[GaParams]):
@@ -201,10 +206,14 @@ class GaOptional(PushPipeline[GaParams]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: GaParams) -> Any:
-        kept = api_destination(url=_gap(runtime_params, "kept"), per_record=True)
-        refused = api_destination(
-            url=f"{_gap(runtime_params, 'refused')}?status=400", per_record=True
-        )
+        @destination(per_record=True)
+        def kept(record: Any, params: Any) -> Any:
+            return api_destination(url=_gap(runtime_params, "kept"))
+
+        @destination(per_record=True)
+        def refused(record: Any, params: Any) -> Any:
+            return api_destination(url=f"{_gap(runtime_params, 'refused')}?status=400")
+
         return fan_out(kept, refused, optional=[refused])
 
 

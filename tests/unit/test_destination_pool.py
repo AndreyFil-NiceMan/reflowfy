@@ -248,9 +248,7 @@ class TestApiSharedClient:
     async def test_one_client_and_probe_per_host(self, http):
         @destination("pool_api_hosts", per_record=True)
         def route(record: Any, params: Any) -> Any:
-            return api_destination(
-                url=f"https://{record['region']}.example.com/u/{{id}}", per_record=True
-            )
+            return api_destination(url=f"https://{record['region']}.example.com/u/{{id}}")
 
         await run_job(route(), _regions(30, "eu", "us", "ap"))
         assert len(http.clients) == 3
@@ -269,7 +267,6 @@ class TestApiSharedClient:
         def route(record: Any, params: Any) -> Any:
             return api_destination(
                 url="https://api.example.com/u/{id}",
-                per_record=True,
                 auth_type="bearer",
                 auth_token=f"token-{record['region']}",
             )
@@ -284,9 +281,7 @@ class TestApiSharedClient:
 
         @destination("pool_api_budget", per_record=True, concurrency=4)
         def route(record: Any, params: Any) -> Any:
-            return api_destination(
-                url=f"https://{record['region']}.example.com/u/{{id}}", per_record=True
-            )
+            return api_destination(url=f"https://{record['region']}.example.com/u/{{id}}")
 
         await run_job(route(), _regions(40, "a", "b", "c"))
         assert http.peak == 4  # not 4 per destination
@@ -295,7 +290,7 @@ class TestApiSharedClient:
     async def test_a_plain_destination_sends_16_at_once(self, http, monkeypatch):
         monkeypatch.delenv("TRANSFORM_CONCURRENCY", raising=False)
         http.delay = 0.01
-        dest = api_destination(url="https://api.example.com/u/{id}", per_record=True)
+        dest = api_destination(url="https://api.example.com/u/{id}").for_each_record()
         await dest.send([{"id": i} for i in range(40)])
         await dest.close()
         assert http.peak == 16
@@ -305,9 +300,8 @@ class TestPerRecordHeaders:
     async def test_template_headers_are_filled_per_request(self, http):
         dest = api_destination(
             url="https://api.example.com/u/{id}",
-            per_record=True,
             headers={"X-Static": "s", "X-Tenant": "{tenant}", "X-Region": "{data.region}"},
-        )
+        ).for_each_record()
         await dest.send(
             [
                 {"id": 1, "tenant": "acme", "data": {"region": "eu"}},
@@ -327,9 +321,8 @@ class TestPerRecordHeaders:
     async def test_a_function_sets_headers_and_wins_over_templates(self, http):
         dest = api_destination(
             url="https://api.example.com/u",
-            per_record=True,
             headers=lambda r: {"X-Kind": r["kind"]} if r["kind"] != "none" else None,
-        )
+        ).for_each_record()
         await dest.send([{"kind": "a"}, {"kind": "none"}])
         await dest.close()
         assert http.requests[0].headers["X-Kind"] == "a"
@@ -338,8 +331,8 @@ class TestPerRecordHeaders:
 
     async def test_missing_field_fails_before_any_request(self, http):
         dest = api_destination(
-            url="https://api.example.com/u", per_record=True, headers={"X-T": "{tenant}"}
-        )
+            url="https://api.example.com/u", headers={"X-T": "{tenant}"}
+        ).for_each_record()
         with pytest.raises(ValueError) as excinfo:
             await dest.send([{"tenant": "a"}, {"other": "secret-value"}])
         assert str(excinfo.value) == (
@@ -357,18 +350,15 @@ class TestPerRecordHeaders:
         ],
     )
     async def test_bad_functions_fail_before_any_request(self, http, fn, match):
-        dest = api_destination(url="https://api.example.com/u", per_record=True, headers=fn)
+        dest = api_destination(url="https://api.example.com/u", headers=fn).for_each_record()
         with pytest.raises(ValueError, match=match):
             await dest.send([{"a": 1}])
         assert http.requests == []
 
-    def test_a_function_needs_per_record(self):
-        with pytest.raises(ValueError, match="headers function needs per_record=True"):
-            api_destination(url="https://api.example.com/u", headers=lambda r: {})
-
-    def test_without_per_record_a_template_header_is_refused(self):
+    def test_for_the_whole_job_a_template_header_is_refused(self):
+        made = api_destination(url="https://api.example.com/u", headers={"X-T": "{tenant}"})
         with pytest.raises(ValueError, match=r"headers\['X-T'\] has the placeholder \{tenant\}"):
-            api_destination(url="https://api.example.com/u", headers={"X-T": "{tenant}"})
+            made.check_for_the_job()
 
 
 # ---------------------------------------------------------------- advice
@@ -386,7 +376,7 @@ class TestDestinationPerRecordAdvice:
         advice = [m for m in logs if "built a destination per record" in m]
         assert advice == [
             "advice_bad built a destination per record (12/12): put per-record values in "
-            "templates — api_destination(url='.../{id}', per_record=True), "
+            "templates — api_destination(url='.../{id}'), "
             "headers={'X': '{field}'}, kafka_destination(key='{field}') — so records share "
             "a destination and values are encoded"
         ]
@@ -398,9 +388,14 @@ class TestDestinationPerRecordAdvice:
 
         @destination("advice_grouped", per_record=True)
         def grouped(record: Any, params: Any) -> Any:
-            return api_destination(url="https://api.example.com/u/{id}", per_record=True)
+            return api_destination(url="https://api.example.com/u/{id}")
+
+        @destination("advice_body", per_record=True)
+        def own_body(record: Any, params: Any) -> Any:
+            return api_destination(url="https://api.example.com/u/{id}", body=dict(record))
 
         with capture("reflowfy.destinations.record") as logs:
+            await own_body().route(_regions(50, "a"), {})
             await small().route(_regions(5, "a"), {})
             await grouped().route(_regions(50, "a"), {})
         assert not [m for m in logs if "built a destination per record" in m]

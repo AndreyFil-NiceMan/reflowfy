@@ -253,7 +253,7 @@ No decorator is needed for this: a plain function is all it takes.
 | A RabbitMQ queue or exchange, one message per record | `rabbitmq_destination(...)` |
 | One IBM MQ queue, one message per record | `ibm_mq_destination(...)` |
 | One request per job, a body you build | `api_destination(url=..., body=...)` |
-| One endpoint, one request per record | `api_destination(url=".../{id}", per_record=True)` |
+| One endpoint, one request per record | `@destination(per_record=True)` returning `api_destination(url=".../{id}")` |
 | What a message holds varies per record | `{field}` templates or functions (below) |
 | *Where* it goes varies per record — topic, cluster, region, credentials | `@destination(per_record=True)` returning one of the above |
 
@@ -276,13 +276,14 @@ kafka_destination(
     headers={"tenant": "{tenant_id}"},        # or a function: lambda r: {"type": r["type"]}
 )
 
-api_destination(
-    url="https://api.example.com/users/{data.user_id}",   # URL-encoded per record
-    per_record=True,
-    params={"version": "{version}"},                       # query params per record
-    headers={"X-Tenant": "{tenant_id}"},                   # or a function of the record
-    body_field="payload",                                  # send only record["payload"]
-)
+@destination(per_record=True)                                 # one request per record
+def to_users(record, runtime_params):
+    return api_destination(
+        url="https://api.example.com/users/{data.user_id}",   # URL-encoded
+        params={"version": "{version}"},
+        headers={"X-Tenant": "{tenant_id}"},
+        body=record["payload"],                               # left out: the whole record
+    )
 ```
 
 - `kafka_destination` sends each job's messages as **one batch**: all handed to the producer,
@@ -340,7 +341,7 @@ def define_destination(self, records, runtime_params):
 - Each destination is sent with its own retries, so a failing one does not re-send those
   already written. Order is kept within a destination, not across them.
 - Put only *where* in the function's f-strings (host, region, topic, credentials) and
-  per-record values in templates — `api_destination(url=f"https://{record['region']}.api.com/users/{{id}}", per_record=True)`
+  per-record values in templates — `api_destination(url=f"https://{record['region']}.api.com/users/{{id}}")`
   groups by region and URL-encodes the id. A job that builds a destination per record logs a
   one-time warning saying so.
 - The destination's name (in logs, metrics and errors) is the function's;
@@ -724,8 +725,8 @@ class Users(AsyncSource):
   `key=` and `headers=` (templates or functions), `value_field=`.
 - **RabbitMQ** (`rabbitmq_destination`, needs `reflowfy[rabbitmq]`): one message per record to a
   queue or an exchange, with publisher confirms; per-record `routing_key=` and `headers=`.
-- **HTTP** (`api_destination`): one request per job with a body you build, or `per_record=True`
-  for one request per record with `{field}` URL, query and header templates. 4xx is not retried;
+- **HTTP** (`api_destination`): one request per job with a body you build, or, returned from a
+  `@destination(per_record=True)` function, one request per record with `{field}` URL, query and header templates. 4xx is not retried;
   5xx, 429 and connection errors are, honouring `Retry-After`.
 - **S3** (`s3_destination`, needs `boto3`): one object per job (JSON, JSON lines or CSV, optionally
   gzipped, `{field}` partitions in `prefix=`), or `per_record=True` for one object per record at

@@ -5,7 +5,7 @@ chosen by ``shape``; the run's ``record_rate_limit`` comes from ``/run``. Every 
 delivers to the sink, which stamps when each request arrived, so the benchmark measures
 the rate from outside:
 
-per_record      api_destination(per_record=True): one PUT per record
+per_record      api_destination per record: one PUT per record
 batch           a destination of the user's own: one POST per job (pacing ``batch``)
 fan_out         per_record to two channels (``<run>`` and ``<run>-b``): two tokens a record
 router          @destination(per_record=True) choosing channel ``<run>`` or ``<run>-b``
@@ -42,6 +42,7 @@ from reflowfy import (
 )
 from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.base import RetryConfig
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 KAFKA = "reflofy-e2e-kafka:29092"
@@ -57,11 +58,12 @@ class RrBenchParams(RuntimeParams, total=False):
 
 
 def _per_record(sink: str, channel: str, attempts: int = 1) -> BaseDestination:
-    return api_destination(
-        url=f"{sink}/record/{channel}/{{id}}",
-        method="PUT",
-        per_record=True,
-        retry_config=RetryConfig(max_attempts=attempts, min_wait_seconds=0, max_wait_seconds=0),
+    return each_record(
+        api_destination(
+            url=f"{sink}/record/{channel}/{{id}}",
+            method="PUT",
+            retry_config=RetryConfig(max_attempts=attempts, min_wait_seconds=0, max_wait_seconds=0),
+        )
     )
 
 
@@ -91,7 +93,7 @@ async def rr_bench_slow(record: Record, runtime_params: Dict[str, Any]) -> Recor
 def rr_bench_router(record: Record, runtime_params: Dict[str, Any]) -> BaseDestination:
     sink = runtime_params.get("sink_url", SINK)
     channel = runtime_params["run"] + ("-b" if record["id"] % 2 else "")
-    return api_destination(url=f"{sink}/record/{channel}/{{id}}", method="PUT", per_record=True)
+    return api_destination(url=f"{sink}/record/{channel}/{{id}}", method="PUT")
 
 
 class RrBench(AbstractPipeline[RrBenchParams]):

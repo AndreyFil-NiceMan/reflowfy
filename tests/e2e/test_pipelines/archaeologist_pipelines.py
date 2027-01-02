@@ -20,6 +20,7 @@ from reflowfy import (
     console_destination,
     elastic_source,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 ES_URL = os.getenv("ELASTICSEARCH_URL", "http://reflofy-e2e-elasticsearch:9200")
 MOCK_BASE = os.getenv("MOCK_HTTP_URL", "http://reflofy-e2e-mock-http:8091/webhook").rsplit(
@@ -39,7 +40,7 @@ class E2EArchPush(PushPipeline[ArchParams]):
 
     def define_destination(self, records: List[Any], runtime_params: ArchParams) -> Any:
         run = runtime_params.get("run", "x")
-        return api_destination(f"{MOCK_BASE}/gaps/{run}/dest", per_record=True)
+        return each_record(api_destination(f"{MOCK_BASE}/gaps/{run}/dest"))
 
 
 class E2EArchReads(AbstractPipeline[RuntimeParams]):

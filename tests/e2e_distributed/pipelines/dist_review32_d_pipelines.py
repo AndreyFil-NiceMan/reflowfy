@@ -30,6 +30,7 @@ from reflowfy import (
     job,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 QUICK_RETRY = RetryConfig(max_attempts=2, min_wait_seconds=0.1, max_wait_seconds=0.5, multiplier=1)
@@ -44,11 +45,12 @@ class DistR32dParams(RuntimeParams, total=False):
 
 
 def _per_record(params: Any, key: str) -> Any:
-    return api_destination(
-        url=f"{params.get('sink_url', SINK)}/record/{params['run']}/{{{key}}}",
-        method="PUT",
-        per_record=True,
-        retry_config=QUICK_RETRY,
+    return each_record(
+        api_destination(
+            url=f"{params.get('sink_url', SINK)}/record/{params['run']}/{{{key}}}",
+            method="PUT",
+            retry_config=QUICK_RETRY,
+        )
     )
 
 

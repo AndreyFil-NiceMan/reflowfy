@@ -31,6 +31,7 @@ from reflowfy import (
     sql_source,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 MOCK_BASE = os.getenv("MOCK_HTTP_URL", "http://reflofy-e2e-mock-http:8091/webhook").rsplit(
     "/webhook", 1
@@ -46,15 +47,18 @@ def gap_url(run: str, name: str) -> str:
     return f"{MOCK_BASE}/gaps/{run}/{name}"
 
 
-def gap_destination(run: str, name: str, **params: Any) -> Any:
+def gap_request(run: str, name: str, **params: Any) -> Any:
     """An api_destination that POSTs ``{"records": [...]}`` to /gaps/{run}/{name}."""
     retry = params.pop("retry_config", FAST_RETRY)
     return api_destination(
         url=gap_url(run, name),
         params={k: str(v) for k, v in params.items()} or None,
         retry_config=retry,
-        per_record=True,
     )
+
+
+def gap_destination(run: str, name: str, **params: Any) -> Any:
+    return each_record(gap_request(run, name, **params))
 
 
 # ---------------------------------------------------------------------------
@@ -162,8 +166,8 @@ class GapsTransformPipeline(AbstractPipeline[TransformParams]):
 def gaps_multicast(record: Dict[str, Any], runtime_params: Any) -> Any:
     run = runtime_params.get("run", "x")
     if record["id"] % 2 == 0:
-        return [gap_destination(run, "main"), gap_destination(run, "even")]
-    return gap_destination(run, "main")
+        return [gap_request(run, "main"), gap_request(run, "even")]
+    return gap_request(run, "main")
 
 
 class DestParams(RuntimeParams, total=False):

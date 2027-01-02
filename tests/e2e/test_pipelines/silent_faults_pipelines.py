@@ -46,6 +46,7 @@ from reflowfy import (
     start_pipeline,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 ES_URL = os.getenv("ELASTICSEARCH_URL", "http://reflofy-e2e-elasticsearch:9200")
 SQL_URL = os.getenv("SQL_CONNECTION_URL", "postgresql://reflowfy:reflowfy@postgres:5432/reflowfy")
@@ -82,7 +83,7 @@ def e2e_fault_by_tenant(record: Any, runtime_params: FaultParams) -> Any:
     def headers(_: Any) -> Dict[str, str]:
         return {"X-Tenant": tenant}
 
-    return _to(runtime_params, "{id}", method="PUT", per_record=True, headers=headers)
+    return _to(runtime_params, "{id}", method="PUT", headers=headers)
 
 
 _TABLE = {str(i): i for i in range(500)}
@@ -109,7 +110,7 @@ def e2e_fault_by_signer(record: Any, runtime_params: FaultParams) -> Any:
     def headers(_: Any) -> Dict[str, str]:
         return {**signer.sign(), "X-Sizes": f"{len(table)} {tls.verify_mode.value}"}
 
-    return _to(runtime_params, "{id}", method="PUT", per_record=True, headers=headers)
+    return _to(runtime_params, "{id}", method="PUT", headers=headers)
 
 
 class _OwnClient:
@@ -156,7 +157,7 @@ def _one_account(runtime_params: FaultParams, how: str) -> Any:
         "basic": {"auth_type": "basic", "auth_token": f"app:{token}"},
         "named": {"headers": {"X-Api-Key": token}, "dedup_identity": "orders"},
     }[how]
-    return _to(runtime_params, "{id}", method="PUT", per_record=True, **options)
+    return each_record(_to(runtime_params, "{id}", method="PUT", **options))
 
 
 class E2EFaultDestinations(AbstractPipeline[FaultParams]):
@@ -174,7 +175,7 @@ class E2EFaultDestinations(AbstractPipeline[FaultParams]):
         how = runtime_params.get("how", "query")
         if how == "query":  # one request per record
             url, more = "{id}?key={tenant}&version=3", {"dry_run": "false"}
-            return _to(runtime_params, url, method="PUT", per_record=True, params=more)
+            return each_record(_to(runtime_params, url, method="PUT", params=more))
         if how == "query_per_job":
             return _to(runtime_params, "dest?version=3", body=records, params={"dry_run": "false"})
         if how == "tenants":
@@ -183,19 +184,14 @@ class E2EFaultDestinations(AbstractPipeline[FaultParams]):
             return e2e_fault_by_signer
         if how == "two":
             names = ("{id}", "copy-{id}")
-            return [_to(runtime_params, n, method="PUT", per_record=True) for n in names]
+            return [each_record(_to(runtime_params, n, method="PUT")) for n in names]
         if how == "bad_url":
             url = "http://mock:{tenant}/x"  # no port
-            return api_destination(url=url, method="PUT", per_record=True, params={"v": 1})
+            return each_record(api_destination(url=url, method="PUT", params={"v": 1}))
         if how != "token":
             return _one_account(runtime_params, how)
-        return _to(
-            runtime_params,
-            "{id}",
-            method="PUT",
-            per_record=True,
-            headers={"X-Tenant": "same", "X-Api-Key": runtime_params.get("token", "t")},
-        )
+        headers = {"X-Tenant": "same", "X-Api-Key": runtime_params.get("token", "t")}
+        return each_record(_to(runtime_params, "{id}", method="PUT", headers=headers))
 
 
 # ----- sources ----------------------------------------------------------------------------------
@@ -509,4 +505,4 @@ class E2EFaultParked(PushPipeline[FaultParams]):
         run = runtime_params.get("run", "x")
         if runtime_params.get("how") == "child":
             start_pipeline("e2e_fault_child", records=records, params={"run": run})
-        return _to(runtime_params, "{id}", method="PUT", per_record=True)
+        return each_record(_to(runtime_params, "{id}", method="PUT"))

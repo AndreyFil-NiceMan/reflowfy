@@ -42,9 +42,11 @@ class R32fParams(RuntimeParams, total=False):
 
 
 def _gaps(run: str, name: str) -> Any:
-    return api_destination(
-        url=os.environ["WEBHOOK_URL"] + f"/gaps/{run}/{name}", per_record=True
-    )
+    @destination(per_record=True)
+    def each(record: Any, params: Any) -> Any:
+        return api_destination(url=os.environ["WEBHOOK_URL"] + f"/gaps/{run}/{name}")
+
+    return each
 
 
 @transformation("cli_r32f_drop_tail")

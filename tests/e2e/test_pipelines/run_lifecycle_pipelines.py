@@ -38,15 +38,19 @@ from reflowfy import (
     transformation,
 )
 from tests.e2e.test_pipelines.framework_gaps_pipelines import gap_url
+from tests.e2e.test_pipelines.each_record import each_record
 
 
-def _per_record(run_params: Any, **options: Any) -> Any:
+def _record_request(run_params: Any, **options: Any) -> Any:
     return api_destination(
         url=gap_url(run_params["run"], "{id}"),
-        per_record=True,
         retry_config=RetryConfig(max_attempts=1),
         **options,
     )
+
+
+def _per_record(run_params: Any, **options: Any) -> Any:
+    return each_record(_record_request(run_params, **options))
 
 
 class E2eRunParams(RuntimeParams, total=False):
@@ -61,7 +65,7 @@ class E2eRunParams(RuntimeParams, total=False):
 
 @destination(name="e2e_run_one_at_a_time", per_record=True, concurrency=1)
 def one_at_a_time(record: Any, runtime_params: E2eRunParams) -> Any:
-    return _per_record(runtime_params, params={"fail_first": "{fail_first}"})
+    return _record_request(runtime_params, params={"fail_first": "{fail_first}"})
 
 
 @transformation(name="e2e_run_take_a_while")

@@ -130,7 +130,7 @@ def test_a_synchronous_close_is_called():
 def test_a_dry_run_counts_an_optional_destination_that_refuses(bad: int):
     """Job by job: the three jobs share one fan_out, and one of them is refused."""
     records = [{"id": n} if n == bad else {"id": n, "tenant": "a"} for n in (1, 2, 3)]
-    picky = api_destination(url="http://h/{data.tenant}", per_record=True)
+    picky = api_destination(url="http://h/{data.tenant}").for_each_record()
 
     class Tenants(_SplittingPipeline):
         name = "test_cli_dry_run_optional_pipeline"

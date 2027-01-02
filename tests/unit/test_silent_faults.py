@@ -365,7 +365,7 @@ class _Signer:
 
 class TestGroups:
     def _api(self, headers: Any) -> str:
-        return _group_key(api_destination(url="http://x", per_record=True, headers=headers))
+        return _group_key(api_destination(url="http://x", headers=headers).for_each_record())
 
     def test_another_tenants_token_is_another_place(self) -> None:
         def headers(token: str) -> Any:

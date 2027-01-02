@@ -27,6 +27,7 @@ from reflowfy import (
     secret,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 NO_RETRY = RetryConfig(max_attempts=1)
@@ -64,10 +65,12 @@ def _ingest(
     )
 
 
+def _record_request(params: Any, channel: str) -> Any:
+    return api_destination(url=f"{_sink(params)}/record/{channel}/{{id}}", method="PUT")
+
+
 def _per_record(params: Any, channel: str) -> Any:
-    return api_destination(
-        url=f"{_sink(params)}/record/{channel}/{{id}}", method="PUT", per_record=True
-    )
+    return each_record(_record_request(params, channel))
 
 
 # --------------------------------------------------------------------------------
@@ -197,8 +200,11 @@ class DistGapsTransform(AbstractPipeline[GapsParams]):
 def dist_gaps_multicast(record: Dict[str, Any], runtime_params: Any) -> Any:
     run = runtime_params["run"]
     if record["id"] % 2 == 0:
-        return [_per_record(runtime_params, run), _per_record(runtime_params, f"{run}-even")]
-    return _per_record(runtime_params, run)
+        return [
+            _record_request(runtime_params, run),
+            _record_request(runtime_params, f"{run}-even"),
+        ]
+    return _record_request(runtime_params, run)
 
 
 class DistGapsDest(AbstractPipeline[GapsParams]):

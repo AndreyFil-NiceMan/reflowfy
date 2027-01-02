@@ -50,6 +50,7 @@ from reflowfy import (
 from reflowfy.destinations.api import ApiDestination
 from reflowfy.sources.elastic import ElasticSource
 from reflowfy.sources.mock import MockSource
+from tests.e2e.test_pipelines.each_record import each_record
 
 MOCK_BASE_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091/webhook").removesuffix("/webhook")
 
@@ -136,16 +137,19 @@ class ParkedParams(RuntimeParams, total=False):
     run: Annotated[Required[str], Param("Key the records are filed under")]
 
 
-def _items(path: str, headers: Any = None) -> BaseDestination:
+def _item_request(path: str, headers: Any = None) -> BaseDestination:
     return api_destination(
         url=f"{MOCK_BASE_URL}{path}",
         method="PUT",
         auth_type="bearer",
         auth_token="test-webhook-token",
-        per_record=True,
         headers=headers,
         retry_config=RetryConfig(max_attempts=1),
     )
+
+
+def _items(path: str, headers: Any = None) -> BaseDestination:
+    return each_record(_item_request(path, headers))
 
 
 class UntangleParked(AbstractPipeline[ParkedParams]):
@@ -269,7 +273,6 @@ class HeldItems(ApiDestination):
             method="PUT",
             auth_type="bearer",
             auth_token="test-webhook-token",
-            per_record=True,
             retry_config=RetryConfig(max_attempts=1),
         )
         self.hold = hold
@@ -318,7 +321,7 @@ def untangle_slow(records: Records, runtime_params: OverlapParams) -> Records:
 def untangle_leftovers(record: Any, runtime_params: OverlapParams) -> BaseDestination:
     if record["data"]["id"] == 5:
         raise SkipRecord("not wanted here")
-    return _items(f"/items/{runtime_params.get('run')}-left/{{data.id}}")
+    return _item_request(f"/items/{runtime_params.get('run')}-left/{{data.id}}")
 
 
 class UntangleOverlap(AbstractPipeline[OverlapParams]):
@@ -344,7 +347,7 @@ class UntangleOverlap(AbstractPipeline[OverlapParams]):
         if records and all(record["data"]["id"] > 3 for record in records):
             return untangle_leftovers
         hold = 10 if runtime_params.get("how") == "hold" else 0
-        return HeldItems(f"/items/{runtime_params.get('run')}/{{data.id}}", hold)
+        return each_record(HeldItems(f"/items/{runtime_params.get('run')}/{{data.id}}", hold))
 
 
 class UntangleSlowPark(AbstractPipeline[ParkedParams]):
@@ -363,4 +366,4 @@ class UntangleSlowPark(AbstractPipeline[ParkedParams]):
 
     @override
     def define_destination(self, records: Records, runtime_params: ParkedParams) -> Destinations:
-        return HeldItems(f"/items/{runtime_params.get('run')}/{{data.id}}", 3)
+        return each_record(HeldItems(f"/items/{runtime_params.get('run')}/{{data.id}}", 3))

@@ -108,9 +108,8 @@ class TestUtf8Headers:
         seen = transport(_ok)
         dest = api_destination(
             url="https://sink.test/items/{id}",
-            per_record=True,
             headers={"X-City": "{city}", "X-Static": "naïve"},
-        )
+        ).for_each_record()
 
         await dest.send([{"id": 1, "city": "Zürich"}, {"id": 2, "city": "Kraków"}])
 
@@ -132,7 +131,9 @@ class TestUtf8Headers:
         def headers(record: Dict[str, Any]) -> Dict[str, str]:
             return {"X-Owner": f"José {record['id']}"}
 
-        dest = api_destination(url="https://sink.test/items/{id}", per_record=True, headers=headers)
+        dest = api_destination(
+            url="https://sink.test/items/{id}", headers=headers
+        ).for_each_record()
 
         await dest.send([{"id": 7}])
 
@@ -231,8 +232,8 @@ class TestParamsFieldUnmatched:
     ) -> None:
         seen = transport(_ok)
         dest = api_destination(
-            url="https://sink.test/items/{data.id}", per_record=True, params_field="query"
-        )
+            url="https://sink.test/items/{data.id}", params_field="query"
+        ).for_each_record()
         records = [{"data": {"id": i, "query": {"x": "1"}}} for i in (1, 2)]
 
         with caplog.at_level(logging.WARNING):
@@ -249,8 +250,8 @@ class TestParamsFieldUnmatched:
     ) -> None:
         seen = transport(_ok)
         dest = api_destination(
-            url="https://sink.test/items/{id}", per_record=True, params_field="query"
-        )
+            url="https://sink.test/items/{id}", params_field="query"
+        ).for_each_record()
 
         with caplog.at_level(logging.WARNING):
             await dest.send([{"id": 1, "query": {"x": "1"}}, {"id": 2}])
@@ -266,12 +267,12 @@ class TestParamsFieldUnmatched:
     ) -> None:
         transport(_ok)
         with caplog.at_level(logging.WARNING):
-            await api_destination(url="https://sink.test/items/{id}", per_record=True).send(
+            await api_destination(url="https://sink.test/items/{id}").for_each_record().send(
                 [{"id": 1}]
             )
             await api_destination(
-                url="https://sink.test/items/{id}", per_record=True, params_field="query"
-            ).send([])
+                url="https://sink.test/items/{id}", params_field="query"
+            ).for_each_record().send([])
         assert _events(caplog, "api_params_field_unmatched") == []
 
 

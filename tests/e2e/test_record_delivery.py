@@ -19,6 +19,7 @@ from reflowfy.store.models import Execution, Job, RateLimitState
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.worker.executor import WorkerExecutor
 from tests.e2e.conftest import SQL_CONNECTION_URL
+from tests.e2e.test_pipelines.each_record import each_record
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
 
@@ -75,11 +76,12 @@ async def test_worker_resumes_an_http_delivery_after_a_retry(
 
         def define_destination(self, records, params):
             windows.append([r["id"] for r in records])
-            return ApiDestination(
-                url=url,
-                method="POST",
-                per_record=True,
-                retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0, multiplier=0),
+            return each_record(
+                ApiDestination(
+                    url=url,
+                    method="POST",
+                    retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0, multiplier=0),
+                )
             )
 
         async def on_record_sent(self, record, destination, params):

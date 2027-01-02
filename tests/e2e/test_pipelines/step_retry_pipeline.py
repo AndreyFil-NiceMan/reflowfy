@@ -23,6 +23,7 @@ from reflowfy import (
     transformation,
 )
 from reflowfy.core.exceptions import SourceError
+from tests.e2e.test_pipelines.each_record import each_record
 
 MOCK_BASE = os.getenv("MOCK_HTTP_URL", "http://reflofy-e2e-mock-http:8091/webhook").rsplit(
     "/webhook", 1
@@ -111,9 +112,10 @@ class StepRetryPipeline(AbstractPipeline[StepRetryParams]):
         return [lookup_record, mark_batch]
 
     def define_destination(self, records: List[Any], runtime_params: StepRetryParams) -> Any:
-        return api_destination(
-            url=f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}/dest",
-            params={"fail_first": str(runtime_params.get("dest_fail", 0))},
-            per_record=True,
-            retry_config=STEP_RETRY,  # a 503 is a DestinationError: retried by default
+        return each_record(
+            api_destination(
+                url=f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}/dest",
+                params={"fail_first": str(runtime_params.get("dest_fail", 0))},
+                retry_config=STEP_RETRY,  # a 503 is a DestinationError: retried by default
+            )
         )

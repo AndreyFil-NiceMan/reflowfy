@@ -54,6 +54,7 @@ from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.base import RetryConfig
 from reflowfy.sources.api import id_based_api_source
 from reflowfy.sources.elastic import elastic_source
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 
@@ -301,21 +302,24 @@ class DistPerRecordParams(DistParams, total=False):
     ]
 
 
-def _per_record_sink(runtime_params: DistPerRecordParams) -> BaseDestination:
+def _sink_request(runtime_params: DistPerRecordParams) -> BaseDestination:
     sink = runtime_params.get("sink_url", SINK)
     return api_destination(
         url=f"{sink}/record/{runtime_params['run']}/{{id}}",
         method="PUT",
-        per_record=True,
         body_field="payload" if runtime_params.get("use_body_field") else None,
         params={"job": str(runtime_params.get("job_index"))},
         retry_config=RetryConfig(max_attempts=1),  # a failure fails the job at once
     )
 
 
+def _per_record_sink(runtime_params: DistPerRecordParams) -> BaseDestination:
+    return each_record(_sink_request(runtime_params))
+
+
 def _per_record_route(record: Record, runtime_params: DistPerRecordParams) -> BaseDestination:
     # The same destination for every record: one group, so the limit is the job's.
-    return _per_record_sink(runtime_params)
+    return _sink_request(runtime_params)
 
 
 # A @destination(per_record=True)'s limit is fixed where it is declared: one per value tested.

@@ -197,9 +197,8 @@ def test_a_default_that_is_a_credential_is_not_shown():
 async def test_a_header_name_http_refuses_fails_before_the_first_send():
     sink = ApiDestination(
         url="http://sink.test/{id}",
-        per_record=True,
         headers=lambda record: {record["name"]: "v"},
-    )
+    ).for_each_record()
     with pytest.raises(ValueError, match="header name on record 2 of 2") as refused:
         await sink.send([{"id": 1, "name": "X-Fine"}, {"id": 2, "name": "X-Bad\r\nX: secret"}])
     assert "secret" not in str(refused.value)
@@ -213,7 +212,7 @@ async def test_a_header_http_cannot_carry_fails_the_job_before_any_request(value
         asked.append(request)
         return httpx.Response(200)
 
-    sink = ApiDestination(url="http://sink.test/{id}", per_record=True, headers={"X-T": "{t}"})
+    sink = ApiDestination(url="http://sink.test/{id}", headers={"X-T": "{t}"}).for_each_record()
     sink._open = AsyncMock(return_value=httpx.AsyncClient(transport=httpx.MockTransport(answer)))
     records = [{"id": 1, "t": "a\tb"}, {"id": 2, "t": value}]
     with pytest.raises(ValueError, match="header 'X-T' on record 2 of 2 holds a line break"):
@@ -229,7 +228,7 @@ async def test_a_space_at_the_end_of_a_header_is_left_out():
         sent.append(request.headers["X-T"])
         return httpx.Response(200)
 
-    sink = ApiDestination(url="http://sink.test/{id}", per_record=True, headers={"X-T": "{t}"})
+    sink = ApiDestination(url="http://sink.test/{id}", headers={"X-T": "{t}"}).for_each_record()
     sink._open = AsyncMock(return_value=httpx.AsyncClient(transport=httpx.MockTransport(answer)))
     await sink.send([{"id": 1, "t": "a b"}, {"id": 2, "t": " c\t "}])
     assert sorted(sent) == ["a b", "c"]

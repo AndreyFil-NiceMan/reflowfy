@@ -86,7 +86,7 @@ def dist_recipe_by_region(record: Any, runtime_params: RecipeParams) -> Any:
     channel = f"{runtime_params['run']}-{record['data']['region']}"
     sink = str(runtime_params.get("sink_url", SINK))
     return api_destination(
-        url=f"{sink}/record/{channel}/{{data.id}}", method="PUT", per_record=True, body_field="data"
+        url=f"{sink}/record/{channel}/{{data.id}}", method="PUT", body_field="data"
     )
 
 

@@ -37,6 +37,7 @@ from reflowfy import (
     sql_source,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 
@@ -163,16 +164,17 @@ class DistCoreHeaders(AbstractPipeline[DistCoreParams]):
         url = f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{id}}"
         scenario = runtime_params.get("scenario", "")
         if scenario == "function":
-            return api_destination(url=url, method="PUT", per_record=True, headers=_owner_header)
+            return each_record(api_destination(url=url, method="PUT", headers=_owner_header))
         if scenario == "bad_auth":
-            return api_destination(
-                url=url, method="PUT", per_record=True, auth_type="oauth", auth_token="t"
+            return each_record(
+                api_destination(url=url, method="PUT", auth_type="oauth", auth_token="t")
             )
-        return api_destination(
-            url=url,
-            method="PUT",
-            per_record=True,
-            headers={"x-static": "café", "x-city": "{city}"},
+        return each_record(
+            api_destination(
+                url=url,
+                method="PUT",
+                headers={"x-static": "café", "x-city": "{city}"},
+            )
         )
 
 

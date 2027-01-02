@@ -101,7 +101,7 @@ from typing import Any, List
 
 from typing_extensions import NotRequired
 
-from reflowfy import AbstractPipeline, RuntimeParams, api_destination, mock_source
+from reflowfy import AbstractPipeline, RuntimeParams, api_destination, destination, mock_source
 
 
 class R8FixtureParams(RuntimeParams, total=False):
@@ -120,11 +120,15 @@ class R8Fixture(AbstractPipeline[R8FixtureParams]):
 
     def define_destination(self, records: List[Any], runtime_params: R8FixtureParams) -> Any:
         run = runtime_params.get("run", "x")
-        return api_destination(
-            url=f"{os.environ['WEBHOOK_URL']}/gaps/{run}/r8fx?apikey=R8-APIKEY-CANARY",
-            headers={"Cookie": "sid=R8-COOKIE-CANARY", "X-R8": "ok"},
-            per_record=True,
-        )
+
+        @destination(per_record=True)
+        def each(record: Any, params: Any) -> Any:
+            return api_destination(
+                url=f"{os.environ['WEBHOOK_URL']}/gaps/{run}/r8fx?apikey=R8-APIKEY-CANARY",
+                headers={"Cookie": "sid=R8-COOKIE-CANARY", "X-R8": "ok"},
+            )
+
+        return each
 """
 
 CANARIES = ("R8-TOKEN-CANARY", "R8-APIKEY-CANARY", "R8-COOKIE-CANARY")

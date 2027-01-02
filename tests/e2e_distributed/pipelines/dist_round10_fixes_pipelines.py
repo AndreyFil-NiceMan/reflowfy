@@ -57,6 +57,7 @@ from reflowfy import (
     job,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 QUICK_RETRY = RetryConfig(max_attempts=2, min_wait_seconds=0.1, max_wait_seconds=0.5, multiplier=1)
@@ -69,11 +70,12 @@ def _sink(params: Any) -> str:
 
 def _per_record(runtime_params: Any, run: str, retry_config: RetryConfig = QUICK_RETRY) -> Any:
     """One ``PUT /record/<run>/<id>`` per record, the record as the body."""
-    return api_destination(
-        url=f"{_sink(runtime_params)}/record/{run}/{{id}}",
-        method="PUT",
-        per_record=True,
-        retry_config=retry_config,
+    return each_record(
+        api_destination(
+            url=f"{_sink(runtime_params)}/record/{run}/{{id}}",
+            method="PUT",
+            retry_config=retry_config,
+        )
     )
 
 
@@ -365,11 +367,12 @@ class DistR10S3Content(AbstractPipeline[DistR10S3Params]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: DistR10S3Params) -> Any:
-        return api_destination(
-            url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{data.id}}",
-            method="PUT",
-            per_record=True,
-            retry_config=QUICK_RETRY,
+        return each_record(
+            api_destination(
+                url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{data.id}}",
+                method="PUT",
+                retry_config=QUICK_RETRY,
+            )
         )
 
 

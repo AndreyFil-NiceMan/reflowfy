@@ -28,6 +28,7 @@ from reflowfy import (
     sql_source,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 ES_URL = os.getenv("ELASTICSEARCH_URL", "http://reflofy-e2e-elasticsearch:9200")
 SQL_URL = os.getenv("SQL_CONNECTION_URL", "postgresql://reflowfy:reflowfy@postgres:5432/reflowfy")
@@ -163,8 +164,8 @@ class StepFetchPipeline(PushPipeline[StepFetchParams]):
         return [e2e_sf_customer, e2e_sf_sql, e2e_sf_batch]
 
     def define_destination(self, records: List[Any], runtime_params: StepFetchParams) -> Any:
-        return api_destination(
-            f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}/dest", per_record=True
+        return each_record(
+            api_destination(f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}/dest")
         )
 
 
@@ -175,8 +176,8 @@ class StepFetchPlainPipeline(PushPipeline[StepFetchParams]):
         return []
 
     def define_destination(self, records: List[Any], runtime_params: StepFetchParams) -> Any:
-        return api_destination(
-            f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}/dest", per_record=True
+        return each_record(
+            api_destination(f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}/dest")
         )
 
 
@@ -202,6 +203,6 @@ class StepFetchKindsPipeline(PushPipeline[StepFetchParams]):
         return [e2e_sf_kinds(greeting=rows[0]["greeting"])]
 
     def define_destination(self, records: List[Any], runtime_params: StepFetchParams) -> Any:
-        return api_destination(
-            f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}/dest", per_record=True
+        return each_record(
+            api_destination(f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}/dest")
         )

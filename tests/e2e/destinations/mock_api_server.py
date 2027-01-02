@@ -144,7 +144,7 @@ async def reset_data():
 
 
 # ============================================================================
-# Per-record endpoint (api_destination(per_record=True))
+# Per-record endpoint (an api_destination in a @destination)
 # ============================================================================
 
 

@@ -90,7 +90,6 @@ def dist_auth_by_parity(record: Record, runtime_params: AuthoringParams) -> Any:
     return api_destination(
         url=f"{_sink(runtime_params)}/record/{runtime_params['run']}-{parity}/{{id}}",
         method="PUT",
-        per_record=True,
     )
 
 

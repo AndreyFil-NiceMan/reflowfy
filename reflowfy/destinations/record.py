@@ -347,17 +347,20 @@ class RecordDestination(BaseDestination):
         """Say once when every record got a destination of its own.
 
         Shared connections keep that fast, but it usually means a per-record value
-        (an id in an f-string URL, a body) went into the destination's config, where
-        it is not URL-encoded and makes every record a destination of its own.
+        (an id in an f-string URL) went into the destination's config, where it is not
+        URL-encoded. Not for a ``body`` of each record's own, which is how one is chosen.
         """
         if routed < ADVICE_MIN_RECORDS or len(self._groups) < routed:
             return
         if self.name in _advised:
             return
+        first, *others = [{**d.config, "body": None} for d in self._groups]
+        if all(other == first for other in others):
+            return
         _advised.add(self.name)
         logger.warning(
             "%s built a destination per record (%d/%d): put per-record values in "
-            "templates — api_destination(url='.../{id}', per_record=True), "
+            "templates — api_destination(url='.../{id}'), "
             "headers={'X': '{field}'}, kafka_destination(key='{field}') — so records "
             "share a destination and values are encoded",
             self.name,
@@ -373,7 +376,7 @@ class RecordDestination(BaseDestination):
         if isinstance(produced, RecordDestination):
             fixed = produced.fixed_targets()
             if fixed is not None:  # fan_out(...): the same targets for this record
-                return fixed
+                return [(d.for_each_record(), optional) for d, optional in fixed]
             raise RecordDestinationError(
                 f"record_destination {self.name!r} returned {kind} for record "
                 f"{index + 1} of {total}, which chooses destinations per record itself; "
@@ -383,9 +386,9 @@ class RecordDestination(BaseDestination):
         if isinstance(produced, (list, tuple)) and produced:
             items = cast(Sequence[Any], produced)
             if all(is_routable(d) for d in items):
-                return [(cast(BaseDestination, d), False) for d in items]
+                return [(cast(BaseDestination, d).for_each_record(), False) for d in items]
         elif is_routable(produced):
-            return [(cast(BaseDestination, produced), False)]
+            return [(cast(BaseDestination, produced).for_each_record(), False)]
         raise RecordDestinationError(
             f"record_destination {self.name!r} returned {kind} for "
             f"record {index + 1} of {total}; expected a destination such as "
@@ -416,11 +419,13 @@ class RecordDestination(BaseDestination):
         return index
 
     def _buckets(self, records: List[Any]) -> List[Tuple[int, List[Any]]]:
-        by_group: Dict[int, List[Any]] = {}
-        for record in records:
+        by_group: Dict[int, List[int]] = {}
+        for position, record in enumerate(records):
             for index in self._groups_of_record[id(record)]:
-                by_group.setdefault(index, []).append(record)
-        return sorted(by_group.items())
+                by_group.setdefault(index, []).append(position)
+        for index, positions in by_group.items():
+            self._groups[index].records_at = (positions, len(records))
+        return [(index, [records[p] for p in at]) for index, at in sorted(by_group.items())]
 
     async def _send_groups(
         self, records: List[Any], metadata: Optional[Dict[str, Any]], retry: bool
@@ -528,9 +533,11 @@ class RecordDestination(BaseDestination):
             self._groups[index].check_record_rate()
 
     def check_records(self, records: List[Any]) -> None:
-        """Each required group's; an optional one that refuses fails alone, in its send."""
-        for index, batch in self._buckets(records):
-            if self._group_required[index]:
+        """Each required group's; an optional one that refuses fails alone, in its send. So
+        does the only one: nothing else is written before it."""
+        buckets = self._buckets(records)
+        for index, batch in buckets:
+            if len(buckets) > 1 and self._group_required[index]:
                 self._groups[index].check_records(batch)
 
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
@@ -638,7 +645,9 @@ def _group_key(destination: BaseDestination, named: Optional[List[Any]] = None) 
 
 
 # What joining a group sets on the destination: not part of what it is.
-_SET_BY_THE_GROUP = frozenset({"connection_pool", "request_budget", "_used_pool", "_own_pool"})
+_SET_BY_THE_GROUP = frozenset(
+    {"connection_pool", "request_budget", "records_at", "_used_pool", "_own_pool"}
+)
 
 
 # A shared table a function reads is compared as an object, not by content, from this size:

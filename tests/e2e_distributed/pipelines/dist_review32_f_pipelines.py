@@ -47,6 +47,7 @@ from reflowfy import (
     mock_source,
     transformation,
 )
+from tests.e2e.test_pipelines.each_record import each_record
 
 SINK = "http://e2e-sink:8080"
 NO_RETRY = RetryConfig(max_attempts=1)
@@ -56,14 +57,17 @@ def _sink(params: Any) -> str:
     return str(params.get("sink_url", SINK))
 
 
-def _per_record(runtime_params: Any, **options: Any) -> Any:
+def _record_request(runtime_params: Any, **options: Any) -> Any:
     """One ``PUT /record/<run>/<id>`` per record, the record as the body."""
     return api_destination(
         url=f"{_sink(runtime_params)}/record/{runtime_params['run']}/{{id}}",
         method="PUT",
-        per_record=True,
         **options,
     )
+
+
+def _per_record(runtime_params: Any, **options: Any) -> Any:
+    return each_record(_record_request(runtime_params, **options))
 
 
 class DistR32fParams(RuntimeParams, total=False):
@@ -199,7 +203,7 @@ def dist_r32f_keep_all(records: List[Dict[str, Any]], runtime_params: DistR32fPa
 def dist_r32f_route(record: Dict[str, Any], runtime_params: DistR32fParams) -> Any:
     if record["id"] == 6:
         raise SkipRecord("no route for six")
-    return _per_record(runtime_params)
+    return _record_request(runtime_params)
 
 
 class DistR32fSkips(AbstractPipeline[DistR32fParams]):

@@ -236,8 +236,8 @@ async def test_an_answer_whose_headers_trickle_ends_at_the_deadline() -> None:
 
     async with RawServer(trickle) as server:
         dest = api_destination(
-            url=f"{server.url}/{{id}}", method="PUT", per_record=True, timeout=0.3
-        )
+            url=f"{server.url}/{{id}}", method="PUT", timeout=0.3
+        ).for_each_record()
         started = time.perf_counter()
         with pytest.raises(DestinationError, match="ReadTimeout: no complete answer within 1.5s"):
             await dest.send([{"id": 1}])
@@ -258,8 +258,8 @@ async def test_a_broken_connection_drops_the_cached_healthy_result() -> None:
     retry = RetryConfig(max_attempts=2, min_wait_seconds=0.01, max_wait_seconds=0.02)
     async with RawServer(answer) as server, loop_pool_scope():
         dest = api_destination(
-            url=f"{server.url}/{{id}}", method="PUT", per_record=True, retry_config=retry
-        )
+            url=f"{server.url}/{{id}}", method="PUT", retry_config=retry
+        ).for_each_record()
         dest.health_retry_delay = 0
         assert await dest.health_check()
         down = True
@@ -275,7 +275,7 @@ async def test_a_send_cancelled_from_outside_stops() -> None:
         await asyncio.sleep(5)
 
     async with RawServer(never) as server:
-        dest = api_destination(url=f"{server.url}/{{id}}", method="PUT", per_record=True)
+        dest = api_destination(url=f"{server.url}/{{id}}", method="PUT").for_each_record()
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(dest.send_with_retry([{"id": 1}, {"id": 2}]), 0.5)
         await dest.close()

@@ -31,6 +31,7 @@ from reflowfy.core.planning import PlannedJob
 from tests.e2e.test_pipelines.destinations import e2e_http_runtime_params
 from tests.e2e.test_pipelines.framework_gaps_pipelines import SQL_URL, gap_url
 from tests.e2e.test_pipelines.sources import e2e_mock
+from tests.e2e.test_pipelines.each_record import each_record
 
 MOCK_HTTP_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091/webhook")
 
@@ -261,12 +262,13 @@ class E2EMomentWindows(AbstractPipeline[WindowParams]):
 
     def define_destination(self, records: List[Any], runtime_params: WindowParams) -> Any:
         run: Any = runtime_params
-        return api_destination(
-            url=f"{MOCK_HTTP_URL.removesuffix('/webhook')}/items/{run['execution_id']}/{{id}}",
-            method="PUT",
-            auth_type="bearer",
-            auth_token="test-webhook-token",
-            per_record=True,
+        return each_record(
+            api_destination(
+                url=f"{MOCK_HTTP_URL.removesuffix('/webhook')}/items/{run['execution_id']}/{{id}}",
+                method="PUT",
+                auth_type="bearer",
+                auth_token="test-webhook-token",
+            )
         )
 
 
@@ -337,12 +339,13 @@ class E2EParkedDate(AbstractPipeline[ParkedDateParams]):
             no_zone = datetime(2026, 12, 27, 17, 30)
             return start_pipeline(E2EMomentObjects.name, params={"since": no_zone})
         base, run = MOCK_HTTP_URL.removesuffix("/webhook"), runtime_params["run"]
-        return api_destination(
-            url=f"{base}/items/{run}-{runtime_params['day']}/{{id}}",
-            method="PUT",
-            auth_type="bearer",
-            auth_token="test-webhook-token",
-            per_record=True,
+        return each_record(
+            api_destination(
+                url=f"{base}/items/{run}-{runtime_params['day']}/{{id}}",
+                method="PUT",
+                auth_type="bearer",
+                auth_token="test-webhook-token",
+            )
         )
 
     def on_execution_complete(
