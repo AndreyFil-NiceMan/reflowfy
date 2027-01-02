@@ -10,7 +10,7 @@ unit = [
 ]
 e2e = [
     "tests/e2e/cli/test_kafka_lag_settings.py::test_a_half_set_lag_check_is_refused_or_told",
-    "tests/e2e/destinations/test_kafka_lag_health_check.py::TestKafkaLagHealthCheck::test_reflow_manager_health",
+    "tests/e2e/destinations/test_kafka_lag_health_check.py::TestKafkaLagHealthCheck::test_high_lag_fails_job_after_dispatch",
 ]
 
 [cover.observability]
