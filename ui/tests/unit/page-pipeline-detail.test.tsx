@@ -18,7 +18,7 @@ describe('A pipeline on the mock', () => {
     await titled('orders_to_kafka')
     expect(section('What a job does')).toHaveTextContent('elastic')
     expect(section('Recent runs')).toHaveTextContent('Records out')
-    expect(screen.getByRole('dialog')).toHaveTextContent(/Succeeded, 7 days\d/)
+    expect(screen.getByRole('dialog')).toHaveTextContent(/Runs succeeded, 7 days\d/)
 
     await tab(user, /Configuration/)
     expect(screen.getByText('reflowfy test orders_to_kafka')).toBeInTheDocument()
@@ -86,7 +86,7 @@ describe('A pipeline on the mock', () => {
     await tab(user, /Schedules/)
     expect(section('Schedules')).toHaveTextContent('Paused')
     await tab(user, /Overview/)
-    expect(screen.queryByText(/^Succeeded/)).toBeNull()
+    expect(screen.queryByText(/succeeded/i)).toBeNull()
   })
 
   it('says an unknown pipeline is not found', async () => {

@@ -331,14 +331,14 @@ export function Pipelines({ run = false }: { run?: boolean }) {
             {problems.length > 0 && 'One that did not load is not listed: see the errors above.'}
           </Empty>
         ) : (
-          <Table data-guide="pipelines" className={cn('pipelines-table table-fixed', history ? 'min-w-211' : 'min-w-176')}>
+          <Table data-guide="pipelines" className={cn('pipelines-table table-fixed', history ? 'min-w-216' : 'min-w-176')}>
             {/* What these hold does not get narrower with the window: only the name does. Under 1280 the
                 last run stands below its state; a table narrower than its least width scrolls. */}
             <colgroup>
               <col />
               <col className="w-24 2xl:w-[11%]" />
               <col className="w-34 xl:w-54 2xl:w-[18%]" />
-              {history && <col className="w-35 2xl:w-[14%]" />}
+              {history && <col className="w-40 2xl:w-[14%]" />}
               <col className="w-45 2xl:w-[19%]" />
               <col style={{ width: 92 }} />
             </colgroup>
@@ -347,7 +347,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
                 <TableHead scope="col">Pipeline</TableHead>
                 <TableHead scope="col">From and to</TableHead>
                 <TableHead scope="col">Last run</TableHead>
-                {history && <TableHead scope="col">Success, {range === '7d' ? '7 days' : '24 h'}</TableHead>}
+                {history && <TableHead scope="col">Runs succeeded, {range === '7d' ? '7 days' : '24 h'}</TableHead>}
                 <TableHead scope="col">Next run</TableHead>
                 <TableHead scope="col">
                   <span className="sr-only">Actions</span>
@@ -390,7 +390,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
       </Card>
 
       <RunDrawer name={run ? name : undefined} from={search.get('from') ?? undefined} onClose={() => navigate(back)} />
-      <PipelinePanel name={run ? undefined : name} lastRuns={lastRuns} onClose={() => navigate('/pipelines')} />
+      <PipelinePanel name={run ? undefined : name} lastRuns={lastRuns} past={past} range={range} onClose={() => navigate('/pipelines')} />
     </>
   )
 }
