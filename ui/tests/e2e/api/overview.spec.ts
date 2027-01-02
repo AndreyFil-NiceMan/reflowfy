@@ -839,7 +839,7 @@ test.describe('with history', () => {
     await expect(figure(page, 'Failed')).toHaveText('Failed5')
     await expect(errors(page).getByRole('row')).toHaveCount(2)
     await expect(errors(page)).toContainText('KeyError')
-    const note = page.getByText('The run history (ClickHouse) does not answer. This range is read from Postgres, which still holds the last 24 hours.')
+    const note = page.getByText('The run history (ClickHouse) does not answer. This range shows what Postgres still holds.')
     await expect(note).toBeVisible()
     await pass(300)
     await expect(timeline(page)).not.toContainText('could not be read')
@@ -859,6 +859,32 @@ test.describe('with history', () => {
     await pass(300)
     await expect(figure(page, 'Failed')).toHaveText('Failed30was 30')
     await expect(errors(page)).toContainText('SourceError')
+  })
+
+  test('has the runs of a few hours from Postgres too while ClickHouse is away, and goes back where it keeps one day', async ({ page, api, server }) => {
+    const pass = await goOn(page, api)
+    api.db.history = history({ status: { ...history().status, max_range_days: 1 } })
+    // More than the page that is in hand, each under way in the range.
+    api.db.executions = Array.from({ length: 250 }, (_, i) => run(`r${i}`, 20 + i, 19 + i))
+    const heal = api.fail('GET', /^\/analytics\/executions$/, 503, { detail: 'ClickHouse did not answer' })
+    await open(page, '/', server)
+    await pass(300)
+    const note = page.getByText('The run history (ClickHouse) does not answer. This range shows what Postgres still holds.')
+    await expect(note).toBeVisible()
+    await pass(300)
+    await expect(timeline(page)).toContainText('250 runs')
+    await expect(timeline(page)).not.toContainText('could not be read')
+
+    // Jobs and errors can be read, the runs still cannot: nothing moves back.
+    await pass(15_500)
+    await expect.poll(() => api.sent('GET', /^\/analytics\/errors$/).length).toBeGreaterThan(0)
+    await expect(note).toBeVisible()
+    heal()
+    await pass(15_500)
+    await expect(note).toHaveCount(0)
+    await pass(300)
+    await expect(timeline(page)).toContainText('250 runs')
+    await expect(timeline(page)).not.toContainText('could not be read')
   })
 
   test('says what of it cannot be read when ClickHouse does not answer, and shows what is in hand', async ({ page, api, server }) => {

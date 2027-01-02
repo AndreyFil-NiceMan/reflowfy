@@ -45,6 +45,17 @@ export function usePostgresInstead([from]: Window, now: number): boolean {
   return down && from >= now - DAY
 }
 
+/** Every read the Overview makes of the history. One that ClickHouse does not answer is said for the
+ * whole page, so all that is shown of a range moves to Postgres together; `useHistoryBack` ends it. */
+const ofHistory = <T>(read: Promise<T>): Promise<T> =>
+  read.catch((err: unknown) => {
+    if (err instanceof ApiError && err.status === 503) commit({ history_down: true })
+    throw err
+  })
+
+const historyRuns = (oldest: number, lo: number, hi: number, cursor: string | null) =>
+  live.read.historyExecutionPage({ from: iso(oldest), active_since: iso(lo), to: iso(hi), cursor, limit: PAGE })
+
 interface Read {
   /** What was asked for. */
   lo: number
@@ -90,7 +101,7 @@ async function readPages(lo: number, hi: number, oldest: number, history: boolea
   for (let n = 1; n <= MOST_PAGES; n++) {
     let rows: Execution[]
     if (history) {
-      const answer = await live.read.historyExecutionPage({ from: iso(oldest), active_since: iso(lo), to: iso(hi), cursor: before, limit: PAGE })
+      const answer: Awaited<ReturnType<typeof historyRuns>> = await ofHistory(historyRuns(oldest, lo, hi, before))
       rows = answer.executions.map((r) => live.fromHistory(r, undefined, nobody, nobody))
       before = answer.next_cursor
     } else {
@@ -210,7 +221,9 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
     return [...all.values()]
   }, [read, inStore])
   if (!liveMode) return { runs: inStore, loading: false, error: null, since: -Infinity }
-  return { runs, loading: !covered && !read?.error, error: read?.error ?? null, since: Math.min(read?.since ?? Infinity, newest) }
+  // Why the other store could not be read is no news once this one is asked.
+  const error = read?.history === history ? read.error : null
+  return { runs, loading: !covered && !error, error, since: Math.min(read?.since ?? Infinity, newest) }
 }
 
 /** What the server is asked about a window: its start within reach, its end once that is past (null:
@@ -236,12 +249,6 @@ export interface Told<T> {
 
 /** What following the clock costs the server: one read this long after the last, whichever store it is. */
 const AGAIN_MS = 10_000
-
-/** Said for the whole page, so all that is shown of a range moves to Postgres together. */
-function away(err: unknown): never {
-  if (err instanceof ApiError && err.status === 503) commit({ history_down: true })
-  throw err
-}
 
 /** What the server says about a window, which the runs in hand never stand in for. A window that
  * reaches back a day is the history's, where there is one that answers, any other Postgres's: one rule, for two
@@ -273,7 +280,7 @@ function useTold<T>(
     key,
     () => {
       const clock = serverNow()
-      return byHistory ? load.history(since(clock), end, clock - reach).catch(away) : load.manager(since(clock), end)
+      return byHistory ? ofHistory(load.history(since(clock), end, clock - reach)) : load.manager(since(clock), end)
     },
     ofRuns,
     !live || (begun && settled && (known || !old)),
@@ -403,8 +410,10 @@ export function useHistoryBack() {
     if (!down) return
     const t = window.setInterval(() => {
       if (document.hidden) return
-      const from = serverNow() - DAY
-      void Promise.all([countedByHistory(from, null, from), historyErrors(from, null)]).then(() => commit({ history_down: false }), () => undefined)
+      const now = serverNow()
+      // A little under a day: that may be all it keeps, and it refuses more by a millisecond.
+      const from = now - DAY + 10 * MIN
+      void Promise.all([countedByHistory(from, null, from), historyErrors(from, null), historyRuns(from, from, now, null)]).then(() => commit({ history_down: false }), () => undefined)
     }, PROBE_MS)
     return () => window.clearInterval(t)
   }, [down])

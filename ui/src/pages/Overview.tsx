@@ -59,7 +59,7 @@ export function Overview() {
       </div>
       {instead && (
         <p role="status" className="text-sm text-warn">
-          The run history (ClickHouse) does not answer. This range is read from Postgres, which still holds the last 24 hours.
+          The run history (ClickHouse) does not answer. This range shows what Postgres still holds.
         </p>
       )}
       <JobsFinished counted={counted} time={time} />
