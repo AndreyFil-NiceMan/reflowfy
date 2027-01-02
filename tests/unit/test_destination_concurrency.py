@@ -89,9 +89,10 @@ class TestForEachConcurrently:
 # ---------------------------------------------------------------- removed knobs
 
 
-def test_api_concurrency_was_removed():
-    with pytest.raises(TypeError, match="concurrency"):
-        api_destination(url="https://x.com", concurrency=4).for_each_record()  # type: ignore[call-arg]
+@pytest.mark.parametrize("removed", [{"concurrency": 4}, {"per_record": True}])
+def test_what_the_decorator_says_is_no_option_of_the_destination(removed: Any) -> None:
+    with pytest.raises(TypeError, match=next(iter(removed))):
+        api_destination(url="https://x.com", **removed)
 
 
 # ---------------------------------------------------------------- api per-record
