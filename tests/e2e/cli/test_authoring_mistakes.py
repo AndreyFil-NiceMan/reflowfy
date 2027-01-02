@@ -25,6 +25,7 @@ def test_a_hook_that_returned_nothing_usable_is_shown_at_its_line(project):
 
 def test_a_misspelled_name_is_refused_and_the_authors_own_is_not(project):
     cases.test_a_misspelled_setting_stops_test_and_validate(project)
+    cases.test_a_setting_cut_short_stops_test_and_validate(project)
     cases.test_a_name_of_the_authors_own_is_left_alone(project)
     cases.test_a_setting_the_author_reads_is_not_a_misspelling(project)
 

@@ -1,0 +1,16 @@
+feature = "A setting's name cut short is reported as a misspelling"
+no_plan = "a bug fix: enable_duplicates = False did nothing and no command said so"
+
+[[cover]]
+what = """A pipeline attribute that is the first words (two or more) of a setting, such as
+enable_duplicates for enable_duplicate_records, is refused by reflowfy test and validate with the
+right name. One word alone, a method, and a name the project reads stay the author's own."""
+crosses = "nothing"
+source = ["reflowfy/core/authoring_checks.py"]
+unit = [
+    "tests/unit/test_authoring_checks.py::TestMisspelled::test_a_setting_cut_short",
+]
+e2e = ["tests/e2e/cli/test_authoring_mistakes.py::test_a_misspelled_name_is_refused_and_the_authors_own_is_not"]
+
+[cover.observability]
+none = "no new outcome: the services already log a misspelled setting as pipeline_code_problem, which now names these too"
