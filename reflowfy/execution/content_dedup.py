@@ -8,6 +8,7 @@ job may fail), so it makes this one wait (`RecordsInFlight`). The async claim/re
 PostgreSQL using whatever AsyncSession factory the worker provides.
 """
 
+import contextlib
 import hashlib
 import json
 import re
@@ -197,13 +198,14 @@ def record_identity(record: Any, dedup_key: Optional[DedupKey], runtime_params: 
     if dedup_key is None:
         return to_json_safe(record)
     if isinstance(dedup_key, str):
-        try:
-            return to_json_safe(record[dedup_key])
-        except KeyError:
-            found = values_at(record, dedup_key)
+        own = isinstance(record, dict) and dedup_key in record
+        found = [] if own else values_at(record, dedup_key)
         value = next((v for v in found if v is not None), None)
         if value is not None:
             return to_json_safe(value)
+        if not found:  # its own, or a mapping that answers by its own rules (a defaultdict)
+            with contextlib.suppress(KeyError):
+                return to_json_safe(record[dedup_key])
         # The bare KeyError said only "'order_id'".
         problem = (
             f"a record's field {dedup_key!r} is null"

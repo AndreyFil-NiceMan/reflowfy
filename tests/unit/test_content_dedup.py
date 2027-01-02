@@ -300,6 +300,13 @@ def test_a_mapping_of_the_authors_own_is_still_asked_itself():
     assert record_identity(defaultdict(int), "id", {}) == 0
 
 
+def test_a_default_does_not_hide_the_field_under_data():
+    """Its default is the same for every record: all but the first were dropped."""
+    made = defaultdict(dict, {"data": {"id": 7}})
+    assert record_identity(made, "id", {}) == 7
+    assert made == {"data": {"id": 7}}  # asking a defaultdict writes the key into what is sent
+
+
 def test_a_key_function_missing_a_key_names_the_function_and_the_key():
     def by_order(record, params):
         return record["order_id"]
