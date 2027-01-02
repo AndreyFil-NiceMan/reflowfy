@@ -54,10 +54,8 @@ def run_key() -> str:
     return f"per-record-{uuid.uuid4().hex[:10]}"
 
 
-def _run_and_wait(
-    manager: httpx.Client, params: Dict[str, Any], pipeline: str = PIPELINE_NAME
-) -> Dict[str, Any]:
-    resp = manager.post("/run", json={"pipeline_name": pipeline, "runtime_params": params})
+def _run_and_wait(manager: httpx.Client, params: Dict[str, Any]) -> Dict[str, Any]:
+    resp = manager.post("/run", json={"pipeline_name": PIPELINE_NAME, "runtime_params": params})
     assert resp.status_code == 202, f"/run failed {resp.status_code}: {resp.text}"
     execution_id = resp.json()["execution_id"]
     deadline = time.time() + MAX_WAIT
@@ -132,76 +130,6 @@ class TestPerRecordDelivery:
             assert set(request["body"]) == {"id", "name"}
             assert request["body"]["id"] == int(request["item_id"])
 
-    def test_a_body_function_chooses_what_is_sent(self, manager, run_key):
-        stats = _run_and_wait(
-            manager, {"run": run_key, "count": 10, "batch_size": 10, "body": "function"}
-        )
-
-        assert stats["state"] == "completed", stats
-        received = _items(run_key)["received"]
-        assert sorted(_ids(received)) == list(range(1, 11))
-        assert all(set(request["body"]) == {"only"} for request in received), received
-
-    def test_equal_requests_built_per_record_are_all_sent(self, manager, run_key):
-        stats = _run_and_wait(
-            manager, {"run": run_key, "count": 20, "batch_size": 10, "body": "same"}
-        )
-
-        assert stats["state"] == "completed", stats
-        # Each of the 2 jobs sends 10 records, and its first one (the same object) again.
-        assert [r["body"] for r in _items(run_key)["received"]] == [{"same": True}] * 22
-
-    def test_a_body_value_is_sent_with_every_record(self, manager, run_key):
-        stats = _run_and_wait(
-            manager, {"run": run_key, "count": 10, "batch_size": 10, "body": "value"}
-        )
-
-        assert stats["state"] == "completed", stats
-        received = _items(run_key)["received"]
-        assert sorted(_ids(received)) == list(range(1, 11))
-        assert all(request["body"] == {"state": "done"} for request in received), received
-
-    @pytest.mark.parametrize(
-        "params", [{"body": "per_job"}, {"body": "function", "use_body_field": True}]
-    )
-    def test_a_body_that_cannot_be_meant_fails_with_nothing_sent(self, manager, run_key, params):
-        stats = _run_and_wait(manager, {"run": run_key, "count": 10, "batch_size": 10, **params})
-
-        assert stats["state"] == "failed", stats
-        assert _items(run_key)["received"] == []
-
-    def test_query_parameters_of_the_record_stay_out_of_its_body(self, manager, run_key):
-        stats = _run_and_wait(
-            manager, {"run": run_key, "count": 10, "batch_size": 10, "body": "params"}
-        )
-
-        assert stats["state"] == "completed", stats
-        received = _items(run_key)["received"]
-        assert len(received) == 10
-        assert all(r["job"] == "from-record" for r in received), received
-        assert all(set(r["body"]) == {"id", "name"} for r in received), received
-
-    def test_what_a_body_function_sends_counts_for_duplicates(self, manager, run_key):
-        def sent(part: str, identity: str = "") -> List[Any]:
-            before = len(_items(run_key)["received"])
-            stats = _run_and_wait(
-                manager,
-                {"run": run_key, "part": part, "identity": identity},
-                "e2e_api_body_dedup_test",
-            )
-            assert stats["state"] == ("failed" if part == "nope" else "completed"), stats
-            return [r["body"] for r in _items(run_key)["received"][before:]]
-
-        assert [set(body) for body in sent("id")] == [{"id"}] * 10
-        assert [set(body) for body in sent("name")] == [{"name"}] * 10  # another part is new
-        assert sent("id") == []  # the same again is not
-        assert sent("nope") == []  # no such field: the job fails with nothing sent
-        assert (sent(""), sent("")) == ([None] * 10, [])  # a request without a body is one too
-
-        # dedup_identity says what the place is, whatever the body holds.
-        assert len(sent("id", identity=run_key)) == 10
-        assert sent("name", identity=run_key) == []
-
 
 class TestPerRecordConcurrency:
     def test_requests_overlap_within_a_job_up_to_the_cap(self, manager, run_key):
@@ -220,17 +148,23 @@ class TestPerRecordConcurrency:
         items = _items(run_key)
         assert sorted(_ids(items["received"])) == list(range(1, 81))
         assert set(items["peak_by_job"]) == {"1", "41"}, items["peak_by_job"]
-        assert all(2 <= peak <= 8 for peak in items["peak_by_job"].values()), items["peak_by_job"]
+        assert all(2 <= peak <= 8 for peak in items["peak_by_job"].values()), items[
+            "peak_by_job"
+        ]
 
     def test_concurrency_is_faster_than_one_at_a_time(self, manager, run_key):
         params = {"count": 40, "batch_size": 40, "delay_ms": 100}
 
         started = time.time()
-        sequential = _run_and_wait(manager, {**params, "run": f"{run_key}-seq", "concurrency": 1})
+        sequential = _run_and_wait(
+            manager, {**params, "run": f"{run_key}-seq", "concurrency": 1}
+        )
         sequential_s = time.time() - started
 
         started = time.time()
-        concurrent = _run_and_wait(manager, {**params, "run": f"{run_key}-conc", "concurrency": 10})
+        concurrent = _run_and_wait(
+            manager, {**params, "run": f"{run_key}-conc", "concurrency": 10}
+        )
         concurrent_s = time.time() - started
 
         assert sequential["state"] == concurrent["state"] == "completed"
@@ -239,7 +173,9 @@ class TestPerRecordConcurrency:
 
 
 class TestPerRecordFailure:
-    def test_a_failed_record_fails_its_job_and_the_error_names_its_position(self, manager, run_key):
+    def test_a_failed_record_fails_its_job_and_the_error_names_its_position(
+        self, manager, run_key
+    ):
         stats = _run_and_wait(
             manager,
             {"run": run_key, "count": 20, "batch_size": 10, "fail_id": "7", "concurrency": 4},

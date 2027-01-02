@@ -2,7 +2,6 @@
 
 import asyncio
 import functools
-import hashlib
 import json
 import logging
 import os
@@ -50,7 +49,6 @@ from reflowfy.destinations.base import RetryConfig
 from reflowfy.destinations.connected import ConnectedDestination
 from reflowfy.destinations.record_fields import (
     Body,
-    computed,
     encode_body,
     payload_of,
     record_body,
@@ -65,9 +63,6 @@ logger = get_logger(__name__)
 
 ApiHeadersFn = Callable[[Any], Optional[Mapping[str, str]]]
 """Per-record request headers: called with each record, returns that request's headers."""
-
-ApiBodyFn = Callable[[Any], Any]
-"""Per-record request body: called with each record, returns what that request sends."""
 
 ApiHeaders = Union[Mapping[str, str], ApiHeadersFn]
 """What ``api_destination(headers=...)`` takes: a mapping (``{field}`` templates allowed
@@ -248,8 +243,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
 
     With ``per_record=True`` it works like the Kafka destination instead: one
     request per record, the record itself as the body (or only
-    ``record[body_field]`` when ``body_field`` is set and present on the record, or
-    what ``body`` says: a function of the record, or one value for every request),
+    ``record[body_field]`` when ``body_field`` is set and present on the record),
     and ``{field}`` placeholders in ``url`` filled from each record
     (URL-encoded), e.g. ``url="https://api.example.com/users/{user_id}"``.
     Query parameters are per record too: ``{field}`` placeholders in ``params``
@@ -277,7 +271,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         auth_token: Optional[str] = None,
         timeout: float = 30.0,
         params: Optional[Dict[str, Any]] = None,
-        body: Union[ApiBodyFn, object, None] = None,
+        body: Optional[Any] = None,
         retry_config: Optional[RetryConfig] = None,
         health_check_enabled: bool = True,
         per_record: bool = False,
@@ -309,17 +303,12 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
                 A missing field fails the job. Values are URL-encoded by httpx.
             body: Request body sent verbatim. ``dict``/``list`` → JSON;
                 ``str``/``bytes`` → raw body (set ``Content-Type`` via
-                ``headers``). ``None`` sends no body. In per-record mode it replaces
-                the record as the body: a function called with each record
-                (``lambda record: record["x"]``; ``None`` from it sends no body), or a
-                value every request sends as it is (``{field}`` in it is not filled).
-                A function that raises fails the job before its first request. It may be
-                called more than once for a record, so it must not change it.
+                ``headers``). ``None`` sends no body.
             retry_config: Optional retry configuration.
             health_check_enabled: Enable/disable destination health check.
             per_record: Send one request per record, with the record as the
-                body (unless ``body`` or ``body_field`` says otherwise) and
-                ``{field}`` placeholders in ``url`` filled from it.
+                body and ``{field}`` placeholders in ``url`` filled from it.
+                Cannot be combined with ``body``.
             params_field: Per-record mode only. Name of a record field holding a
                 dict of query parameters for that record's request, merged over
                 ``params`` (the record wins on a shared key; a ``None`` value
@@ -329,8 +318,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
             body_field: Per-record mode only. When set and present on a dict
                 record, only that field's value is sent as the body (instead
                 of the whole record). Records missing the field, or non-dict
-                records, are sent unchanged (minus ``params_field``). Cannot be
-                combined with ``body``.
+                records, are sent unchanged (minus ``params_field``).
         """
         headers_fn: Optional[ApiHeadersFn] = None
         static_headers: Dict[str, str] = {}
@@ -349,13 +337,11 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
                         f"api_destination: header {name!r} must map str to str, got "
                         f"{type(value).__name__}"
                     )
-        if callable(body) and not per_record:
+        if per_record and body is not None:
             raise ValueError(
-                "api_destination: a body function needs per_record=True "
-                "(without it there is no single record to call it with)"
+                "api_destination: per_record=True sends each record as the body; "
+                "do not pass body= as well"
             )
-        if body is not None and body_field is not None:
-            raise ValueError("api_destination: pass body= or body_field=, not both")
         if body_field is not None and not per_record:
             raise ValueError("api_destination: body_field= requires per_record=True")
         if params_field is not None and not per_record:
@@ -380,7 +366,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
             "auth_token": auth_token,
             "timeout": timeout,
             "params": params,
-            "body": None if callable(body) else body,
+            "body": body,
             "health_check_enabled": health_check_enabled,
             "per_record": per_record,
             "body_field": body_field,
@@ -389,11 +375,8 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         super().__init__(config, retry_config)
         # A record rate limit: one token per request; a single batch request cannot follow one.
         self.record_pacing = "per_request" if per_record else "refuse"
-        # Without per_record the body is the request, whatever records it is sent for.
-        self.sends_its_records = per_record
         # A function is not config: its repr is an address (like Kafka's headers=).
         self._headers_fn = headers_fn
-        self._body_fn: Optional[ApiBodyFn] = body if callable(body) else None
         self._client_replaced = False
         self._body_error_logged = False
 
@@ -612,52 +595,22 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         else:
             self._build_request()
 
-    def record_place(self, record: Any) -> Optional[str]:
-        """A digest of the body a function makes: two destinations on one URL that send
-        different parts of a record are two writes, and their config is the same. As for a
-        ``body`` value, which is config: what is sent counts, in any order of its keys."""
-        if self._body_fn is None or self.dedup_identity is not None:
-            return None
-        try:
-            payload = self._body_fn(record)
-            if payload is None:
-                return "no body"
-            # What the send would write, or refuse: then only its keys are put in order.
-            body = encode_body(payload)
-            sent = body.encoded()
-            if body.is_json:
-                sent = json.dumps(json.loads(sent), sort_keys=True).encode()
-        except Exception:  # the send says it, with the record's position
-            return None
-        # 1 goes out as JSON and "1" as text: the same bytes, two requests.
-        return f"{'json' if body.is_json else 'text'} {hashlib.sha256(sent).hexdigest()}"
-
-    def _record_payload(self, record: Any, at: RecordAt) -> Any:
-        """What ``record``'s request sends, before encoding; None: no body."""
-        if self._body_fn is not None:
-            return computed(self._body_fn, record, what="body", at=at)
-        if self.config.get("body") is not None:
-            return self.config["body"]
-        payload = payload_of(record, self.config.get("body_field"))
-        params_field = self.config.get("params_field")
-        if params_field and payload is record and isinstance(record, dict):
-            # The field is request metadata, not part of the record sent.
-            fields = cast(Dict[str, Any], record)
-            return {k: v for k, v in fields.items() if k != params_field}
-        return payload
-
     def _build_requests(self, records: List[Any]) -> List[_Request]:
+        body_field = self.config.get("body_field")
         params_field = self.config.get("params_field")
         total = len(records)
         requests: List[_Request] = []
         for index, record in enumerate(records):
             at = RecordAt(_OWNER, index, total)
-            payload = self._record_payload(record, at)
-            keep = self._body_fn is not None and not _is_part_of(record, payload)
+            payload = payload_of(record, body_field)
+            fields = cast(Dict[str, Any], record) if isinstance(record, dict) else {}
+            if payload is record and params_field and params_field in fields:
+                # The field is request metadata, not part of the record sent.
+                payload = {k: v for k, v in fields.items() if k != params_field}
             requests.append(
                 _Request(
                     # The body first: a record with two faults is told of that one.
-                    body=None if payload is None else record_body(payload, at=at, keep=keep),
+                    body=None if payload is None else record_body(payload, at=at),
                     url=_full_url(self._record_url(record, at), self._record_params(record, at)),
                     headers=self._record_headers(record, at),
                 )
@@ -941,17 +894,6 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         return f"{self._connection_key()}|{self.config['health_check_enabled']}"
 
 
-def _is_part_of(record: Any, payload: Any) -> bool:
-    """Whether a body function returned the record, a field of it or of its ``data`` (where
-    the built-in sources put a row). That is the record's own, so it need not be held twice
-    when it is large; anything else may be one object, filled anew for each record."""
-    fields = cast(Dict[str, Any], record) if isinstance(record, dict) else {}
-    data = fields.get("data")
-    row = cast(Dict[str, Any], data) if isinstance(data, dict) else {}
-    parts: List[Any] = [record, *fields.values(), *row.values()]
-    return any(payload is part for part in parts)
-
-
 def _check_header(name: Any, value: Any, at: RecordAt) -> None:
     if not isinstance(name, str) or not isinstance(value, str):
         raise ValueError(f"api_destination: headers on {at} must map str to str")
@@ -997,7 +939,7 @@ def api_destination(
     auth_token: Optional[str] = None,
     timeout: float = 30.0,
     params: Optional[Dict[str, Any]] = None,
-    body: Union[ApiBodyFn, object, None] = None,
+    body: Optional[Any] = None,
     retry_config: Optional[RetryConfig] = None,
     health_check_enabled: bool = True,
     dedup_identity: Optional[Any] = None,
@@ -1028,7 +970,7 @@ def api_destination(
                 url="https://api.example.com/users/{user_id}",  # filled per record
                 method="PUT",
                 per_record=True,
-                body=lambda record: record["payload"],  # optional: not the whole record
+                body_field="payload",  # optional: send only record["payload"]
                 headers={"X-Tenant": "{tenant}"},  # optional: per-record headers
             )
 
@@ -1042,10 +984,9 @@ def api_destination(
             params_field="query",  # record["query"] = {"dry_run": "true"} → merged in,
         )                          # and "query" is left out of the body
 
-    Per-record mode needs no ``dedup_identity``, unless ``body=`` holds something that
-    changes on every run: what it sends counts there too. Up to 16 requests are in flight at
-    once (``TRANSFORM_CONCURRENCY``; inside a ``@destination(per_record=True)`` its
-    ``concurrency``), so they may land out of order. Each
+    Per-record mode needs no ``dedup_identity``: the records are not part of the
+    config. Up to 16 requests are in flight at once (``TRANSFORM_CONCURRENCY``; inside a
+    ``@destination(per_record=True)`` its ``concurrency``), so they may land out of order. Each
     request has ``retry_config``'s attempts to itself, and a record already accepted is not
     sent again within the job. A job that runs again (``job_retry``, ``/retry-failed``)
     sends every record again: make the endpoint idempotent (PUT/upsert) when that matters.

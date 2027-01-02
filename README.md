@@ -281,7 +281,7 @@ api_destination(
     per_record=True,
     params={"version": "{version}"},                       # query params per record
     headers={"X-Tenant": "{tenant_id}"},                   # or a function of the record
-    body_field="payload",                                  # send only record["payload"]; or body=lambda r: ...
+    body_field="payload",                                  # send only record["payload"]
 )
 ```
 

@@ -19,8 +19,6 @@ right after ``define_destination``):
 2. Records whose destinations are the same class and hold the same things share one
    destination: its config, and what is kept out of it (a Kafka ``headers`` function and
    what it closes over, an ``ssl_context``, a custom destination's own attributes).
-   Not one that sends what it was built with instead of its records
-   (``sends_its_records``): each one built is sent to.
 3. Connections are shared wider than groups, through one :class:`ConnectionPool` per
    job: one Kafka producer per cluster and credentials (a producer writes to any
    topic), one HTTP client per host. Health checks run once per cluster or host.
@@ -192,9 +190,6 @@ class RecordDestination(BaseDestination):
         # A group is required as soon as one record chose it without optional=.
         self._group_required: List[bool] = []
         self._groups_of_record: Dict[int, List[int]] = {}
-        # One object can be several records of a job (equal small numbers, ``[row] * 3``): the
-        # groups of its second, third… place in the job, each chosen by a call of its own.
-        self._groups_when_repeated: Dict[int, List[List[int]]] = {}
         self.failed_optional: List[str] = []
         """Optional destinations that failed this job (type names), in failure order."""
         self.failed_optional_destinations: List[BaseDestination] = []
@@ -278,10 +273,7 @@ class RecordDestination(BaseDestination):
                 index = self._group_index(destination, optional)
                 if index not in groups:
                     groups.append(index)
-            if id(record) in self._groups_of_record:
-                self._groups_when_repeated.setdefault(id(record), []).append(groups)
-            else:
-                self._groups_of_record[id(record)] = groups
+            self._groups_of_record[id(record)] = groups
             self._routed.append(record)
             kept.append(record)
 
@@ -408,10 +400,7 @@ class RecordDestination(BaseDestination):
                 self._group_required[seen[1]] = True
             return seen[1]
         named: List[Any] = []
-        if destination.sends_its_records:
-            key = _group_key(destination, named)
-        else:
-            key = f"#{len(self._groups)}"  # never another's: _index_of finds this same object
+        key = _group_key(destination, named)
         index = self._group_by_key.get(key)
         if index is None:
             index = len(self._groups)
@@ -428,14 +417,8 @@ class RecordDestination(BaseDestination):
 
     def _buckets(self, records: List[Any]) -> List[Tuple[int, List[Any]]]:
         by_group: Dict[int, List[Any]] = {}
-        repeated = {key: iter(groups) for key, groups in self._groups_when_repeated.items()}
-        seen: Set[int] = set()
         for record in records:
-            groups = self._groups_of_record[id(record)]
-            if id(record) in seen:
-                groups = next(repeated.get(id(record), iter(())), groups)
-            seen.add(id(record))
-            for index in groups:
+            for index in self._groups_of_record[id(record)]:
                 by_group.setdefault(index, []).append(record)
         return sorted(by_group.items())
 

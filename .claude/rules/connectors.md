@@ -15,7 +15,7 @@ worker calls `send(records)` once. `kafka_destination` already writes one messag
 record. `api_destination` by default sends **one request per job** with `body=` verbatim
 (build it from `records`). `api_destination(url=".../users/{user_id}", per_record=True)`
 works like Kafka instead: one request per record, the record as the body (`body_field="x"`
-sends only `record["x"]`, `body=` a function of the record or one value for all), and `{field}` placeholders in the URL filled
+sends only `record["x"]`), and `{field}` placeholders in the URL filled
 from each record, URL-encoded (a missing field, a None in the path, or a segment that becomes
 `.` or `..` fails the job, not retried). An endpoint should still be idempotent: a job run
 again sends its records again. Errors name the record's
@@ -27,9 +27,7 @@ removes a key) and leaves that field out of the body. Same failure rule as the U
 missing placeholder field or a non-dict `params_field` fails the job before its request.
 Without `per_record=True` a placeholder raises when the destination is built, and a POST/PUT/PATCH
 with no body logs `api_request_without_body` once per method and host. Its `identity_config()` is
-the whole config. A body function's result counts for dedup through `record_place`, sorted, as a
-`body` value does through the config (`dedup_identity` turns both off). A large body a function made is
-kept encoded: it may be one object, filled anew for each record. No `dedup_identity` needed: the records are not
+the whole config. No `dedup_identity` needed: the records are not
 in the config.
 
 **Errors (behaviour change, 2026-11).** A redirect (never followed) or a 4xx other than 408/425/429 raises
