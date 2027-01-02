@@ -1,6 +1,6 @@
 // The DLQ of the demo: what its own stand-in for the manager does with queued runs.
 import type { Page } from '@playwright/test'
-import { demoAt, expect, open, pick, test, toast } from '../fixtures'
+import { demoAt, expect, open, test, toast } from '../fixtures'
 
 test.use({ timezoneId: 'UTC' })
 
@@ -76,14 +76,16 @@ test('the archive tells a run that was tried again from one that never started',
 })
 
 test('pushed records wait in the queue whole, and start one job for each hundred', async ({ page }) => {
-  await open(page, '/dlq')
-  await page.getByRole('button', { name: 'Queue a run' }).click()
-  const form = page.getByRole('dialog', { name: 'Queue a run for later' })
-  await pick(page, form.getByLabel('Pipeline'), /order_enrichment$/)
+  await open(page, '/pipelines/order_enrichment/run')
+  const form = page.getByRole('dialog', { name: 'Run order_enrichment' })
   await form.getByLabel(/^records/).fill(JSON.stringify(Array.from({ length: 201 }, (_, i) => i)))
+  await form.getByRole('button', { name: 'Next: when and how' }).click()
+  await form.getByRole('button', { name: 'Later' }).click()
   await form.getByLabel('Start at').fill('2026-12-17T12:10')
+  await form.getByRole('button', { name: 'Next: check and start' }).click()
   await form.getByRole('button', { name: 'Queue run' }).click()
   await expect(form).toBeHidden()
+  await toast(page).getByRole('link', { name: 'Open DLQ' }).click()
   const mine = row(page, 'order_enrichment')
   await expect(mine).toContainText('records=201 pushed')
   await expect(mine).toContainText('Today 12:10')

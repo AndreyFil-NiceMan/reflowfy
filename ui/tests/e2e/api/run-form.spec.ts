@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 import type { ParameterInfo } from '../../../src/api/schema'
 import { parseTyped, TypedNumber } from '../../../src/lib/exactJson'
-import { ago, archivedRow, execution, listedPipeline, stats, systemHealth, type FakeApi } from '../../fake/api'
+import { archivedRow, listedPipeline, stats, systemHealth, type FakeApi } from '../../fake/api'
 import { expect, open, openPipelines, pick, test, titled, toast } from '../fixtures'
 
 const press = (page: Page, name: string | RegExp) => page.getByRole('button', { name }).click()
@@ -227,9 +227,9 @@ test.describe('Parameters', () => {
   test('a queued run that is refused says so by the button, from anywhere in a long form', async ({ page, api, server }) => {
     await page.setViewportSize({ width: 1366, height: 640 })
     plain(api, ['a', 'b', 'c', 'd'].map((name) => param(name, 'array')))
-    await open(page, '/dlq', server)
-    await press(page, 'Queue a run')
-    await pick(page, page.getByLabel('Pipeline', { exact: true }), /plain/)
+    api.db.archive = [archivedRow({ pipeline_name: 'plain' })]
+    await open(page, '/dlq?tab=archive', server)
+    await press(page, 'Queue again…')
     await field(page, 'a').fill('1, 2')
     const queue = page.getByRole('button', { name: 'Queue run' })
     /** The field that has the focus is not under the button. */
@@ -256,13 +256,11 @@ test.describe('Parameters', () => {
     await expect(refusal).toBeInViewport({ ratio: 1 })
   })
 
-  for (const [where, address] of [['run panel', '/pipelines/enrich_users/run'], ['queue form', '/dlq']])
-    test(`records pasted as one long line wrap in the ${where}, and what is under them stays in the panel`, async ({ page, server }) => {
+  for (const [where, address] of [['run panel', '/pipelines/enrich_users/run'], ['queue form', '/dlq?tab=archive']])
+    test(`records pasted as one long line wrap in the ${where}, and what is under them stays in the panel`, async ({ page, api, server }) => {
+      api.db.archive = [archivedRow({ pipeline_name: 'enrich_users' })]
       await open(page, address, server)
-      if (where === 'queue form') {
-        await press(page, 'Queue a run')
-        await pick(page, page.getByLabel('Pipeline', { exact: true }), /enrich_users/)
-      }
+      if (where === 'queue form') await press(page, 'Queue again…')
       await records(page).fill(JSON.stringify(Array.from({ length: 150 }, (_, i) => String(29282 + i * 37))))
       const edge = (await page.getByRole('dialog').boundingBox())!
       const strings = page.getByRole('button', { name: 'Insert example strings' })
@@ -980,30 +978,26 @@ test.describe('Filled in from an earlier run', () => {
 })
 
 test.describe('A list that is searched', () => {
-  test('is typed into, says when nothing matches, and chooses by keyboard', async ({ page, api, server }) => {
-    api.db.executions.push(execution({ execution_id: 'e-enrich-9', pipeline_name: 'enrich_users', state: 'completed', created_at: ago(2), completed_at: ago(1) }))
-    await open(page, '/dlq', server)
-    await press(page, 'Queue a run')
-    const list = page.getByLabel('Pipeline', { exact: true })
-    await expect(list).toHaveText('Choose a pipeline…')
+  test('is typed into, says when nothing matches, and chooses by keyboard', async ({ page, server }) => {
+    await open(page, '/errors', server)
+    const list = page.getByRole('combobox', { name: 'Pipeline', exact: true })
+    await expect(list).toHaveText('All pipelines')
     await list.click()
-    const search = page.getByRole('combobox', { name: 'Search: the list' })
+    const search = page.getByRole('combobox', { name: 'Search: Pipeline' })
     await search.fill('zzz')
     await expect(page.getByText('Nothing matches.')).toBeVisible()
     await search.fill('enrich')
-    await expect(page.getByRole('option')).toHaveText(['pipelines/enrich_users'])
+    await expect(page.getByRole('option')).toHaveText(['enrich_users'])
     await search.press('Enter')
     await expect(page.getByRole('listbox')).toBeHidden()
-    await expect(list).toHaveText('pipelines/enrich_users')
-    await expect(records(page)).toBeVisible()
+    await expect(list).toHaveText('enrich_users')
+    await expect(page).toHaveURL(/#\/errors\?pipeline=enrich_users$/)
     // The one chosen is ticked.
     await list.click()
-    await expect(page.getByRole('option', { name: 'pipelines/enrich_users' })).toHaveAttribute('aria-selected', 'true')
-    // The list is drawn before it has the focus; until then Escape is the panel's.
+    await expect(page.getByRole('option', { name: 'enrich_users' })).toHaveAttribute('aria-selected', 'true')
     await expect(search).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(page.getByRole('listbox')).toBeHidden()
-    await expect(page.getByRole('dialog')).toBeVisible()
   })
 
   test('shows a value that is not in it as it is', async ({ page, server }) => {

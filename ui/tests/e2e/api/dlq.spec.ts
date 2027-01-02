@@ -30,8 +30,16 @@ test('the page waits for the queue, then says that nothing is queued and offers 
   await expect(page.getByText('Nothing queued')).toBeVisible()
   await titled(page, 'DLQ')
   await expect(tab(page, /Queued/)).toHaveText('Queued 0')
-  await list(page).getByRole('button', { name: 'Queue a run' }).click()
-  await expect(page.getByRole('dialog', { name: 'Queue a run for later' })).toBeVisible()
+  await expect(list(page).getByRole('link', { name: 'Queue a run' })).toBeVisible()
+})
+
+test('queueing a run opens Pipelines, from the top of the page and from an empty list', async ({ page, server }) => {
+  for (const n of [0, 1]) {
+    await open(page, '/dlq', server)
+    await page.getByRole('link', { name: 'Queue a run' }).nth(n).click()
+    await expect(page).toHaveURL(/#\/pipelines$/)
+    await titled(page, 'Pipelines')
+  }
 })
 
 test('the queue is soonest first, with what each run was given', async ({ page, api, server }) => {

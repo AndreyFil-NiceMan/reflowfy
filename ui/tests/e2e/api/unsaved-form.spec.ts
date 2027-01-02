@@ -1,6 +1,6 @@
 // A form that holds something typed asks before the way to another page takes it along.
 import type { Page } from '@playwright/test'
-import { ago, execution } from '../../fake/api'
+import { ago, archivedRow, execution } from '../../fake/api'
 import { expect, open, openFolders, pick, test, titled, toast } from '../fixtures'
 
 const form = (page: Page, pipeline = 'orders_sync') => page.getByRole('dialog', { name: `Run ${pipeline}` })
@@ -117,8 +117,9 @@ for (const [answers, behind] of [['later', 'the API'], ['at once', 'the demo']] 
 test('a form over a run is asked about when that run is left, not one that stays under it', async ({ page, api, server }) => {
   const done = { state: 'completed', created_at: ago(20), completed_at: ago(10) } as const
   api.db.executions = [execution({ execution_id: 'aaaa1111-run', ...done }), execution({ execution_id: 'bbbb2222-run', ...done })]
-  await open(page, '/dlq', server)
-  await page.getByRole('button', { name: 'Queue a run' }).first().click()
+  api.db.archive = [archivedRow()]
+  await open(page, '/dlq?tab=archive', server)
+  await page.getByRole('button', { name: 'Queue again…' }).click()
   await page.getByLabel(/^Reason/).fill('later')
   await search(page, 'aaaa1111')
   await page.getByRole('button', { name: 'Run again' }).click()
@@ -132,19 +133,21 @@ test('a form over a run is asked about when that run is left, not one that stays
   await search(page, 'bbbb2222')
   await discard(page)
   await expect(page).toHaveURL(/run=bbbb2222-run/)
-  await expect(page.locator('#p-limit')).toHaveCount(0)
+  // The one left is of the queue's form.
+  await expect(page.locator('#p-limit')).toHaveCount(1)
   // The run is over the queue's form, which is still there.
   await page.goBack()
   await page.goBack()
-  await expect(page).toHaveURL(/#\/dlq$/)
+  await expect(page).toHaveURL(/#\/dlq\?tab=archive$/)
   await expect(ask(page)).toBeHidden()
   await expect(page.getByLabel(/^Reason/)).toHaveValue('later')
 })
 
 test('the question is over a run that was opened over the form', async ({ page, api, server }) => {
   api.db.executions = [execution({ execution_id: 'aaaa1111-run', state: 'completed', created_at: ago(20), completed_at: ago(10) })]
-  await open(page, '/dlq', server)
-  await page.getByRole('button', { name: 'Queue a run' }).first().click()
+  api.db.archive = [archivedRow()]
+  await open(page, '/dlq?tab=archive', server)
+  await page.getByRole('button', { name: 'Queue again…' }).click()
   await page.getByLabel(/^Reason/).fill('later')
   await search(page, 'aaaa1111')
   const run = page.getByRole('dialog', { name: 'orders_sync' })

@@ -1,8 +1,8 @@
 // What the console fetches of itself and when: the first page's code, then the rest, and what it
 // does when a file is no longer there.
 import type { Page } from '@playwright/test'
-import { listedPipeline } from '../../fake/api'
-import { expect, open, pick, test, toast } from '../fixtures'
+import { archivedRow, listedPipeline } from '../../fake/api'
+import { expect, open, test, toast } from '../fixtures'
 
 /** The console's scripts asked for so far, without their hashes. */
 function scripts(page: Page) {
@@ -176,17 +176,15 @@ test('a run that was started closes its form only for a reader who stays', async
 
 for (const { what, path, form, press, route, says } of [
   { what: 'run', path: '/pipelines/plain/run', form: null, press: 'Start plain', route: /\/run$/, says: 'plain was not started' },
-  { what: 'queueing', path: '/dlq', form: 'Queue a run', press: 'Queue run', route: /^\/dlq\/schedule$/, says: 'plain was not queued' },
+  { what: 'queueing', path: '/dlq?tab=archive', form: 'Queue again…', press: 'Queue run', route: /^\/dlq\/schedule$/, says: 'plain was not queued' },
 ])
   test(`a refused ${what} is told to a reader on the way to another page`, async ({ page, api, server }) => {
     const settings = await held(page, 'Settings')
     api.db.pipelines = [listedPipeline({ name: 'plain', parameters: [] })]
+    api.db.archive = [archivedRow({ pipeline_name: 'plain' })]
     api.fail('POST', route, 422, { detail: { error: 'not today' } })
     await open(page, path, server)
-    if (form) {
-      await page.getByRole('button', { name: form }).first().click()
-      await pick(page, page.getByRole('dialog').getByLabel('Pipeline'), /plain$/)
-    }
+    if (form) await page.getByRole('button', { name: form }).click()
     const answer = server.hold('POST', route)
     await page.getByRole('button', { name: press }).click()
     const asked = settings.asked()
