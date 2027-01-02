@@ -62,7 +62,7 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `destinations/api.py`: `api_params_field_unmatched`, `api_per_record_sent`, `api_request_without_body`, `api_requests_retried`, `api_response_body_error`, `health_check_failed`, `health_check_skipped`
 - `destinations/delivered.py`: `destination_retry_resumed`
 - `destinations/ibm_mq.py`: `ibm_mq_sent`
-- `destinations/kafka.py`: `kafka_batch_sent`, `kafka_lag_check_error`, `kafka_lag_high`, `producer_setting_ignored`
+- `destinations/kafka.py`: `kafka_batch_sent`, `kafka_lag_check_error`, `kafka_lag_high`, `kafka_lag_not_checked`, `producer_setting_ignored`
 - `destinations/pool.py`: `pool_closed`, `pool_config_invalid`, `pool_connection_close_error`, `pool_connection_created`, `pool_connection_evicted`, `pool_connection_reused`, `pool_opened`
 - `destinations/rabbitmq.py`: `rabbitmq_batch_sent`
 - `destinations/record.py`: `destination_optional_failed`, `destination_optional_unhealthy`, `destination_per_record`, `records_all_skipped`, `records_routed`, `records_skipped`
