@@ -51,7 +51,8 @@ value)` raises `HookResultError` (a `TypeError`, so never retried; `error_type` 
 for a hook that returned None, carrying the hook's own line for the CLI's "Where", and
 `as_transformation` raises it for a plain function as a step. A None `define_destination` is
 accepted only with no records. `misspelled_names` finds a class or `__init__` attribute at least 0.9
-alike (difflib) to a public name reflowfy defines, unless that name is set too, the project's source
+alike (difflib) to a public name reflowfy defines, or a setting cut short after two words or more
+(`enable_duplicates`; not a method, `get_all` is a fair helper), unless that name is set too, the project's source
 reads it (`self.rate_limits["eu"]`), or it starts with `_`; `unnamed_pipelines` finds leaf classes
 with every hook and no `name` (a base for others can be named `_Base`). Both are in
 `project_problems()` (`validate`, `GET /pipelines`) and logged by discovery as

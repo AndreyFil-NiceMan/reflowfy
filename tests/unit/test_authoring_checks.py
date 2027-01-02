@@ -134,6 +134,18 @@ class TestMisspelled:
     def test_a_setting(self, written: str, meant: str) -> None:
         assert checks.misspelled_names(_make(**{written: 1})) == {written: meant}
 
+    @pytest.mark.parametrize(
+        ("written", "meant"),
+        [
+            ("enable_duplicates", "enable_duplicate_records"),
+            ("enable_duplicate", "enable_duplicate_records"),
+            ("record_rate", "record_rate_limit"),
+            ("transform_per", "transform_per_slice"),
+        ],
+    )
+    def test_a_setting_cut_short(self, written: str, meant: str) -> None:
+        assert checks.misspelled_names(_make(**{written: False})) == {written: meant}
+
     def test_a_hook_and_a_setting_of_a_push_pipeline(self) -> None:
         cls = _make(define_parameter=lambda self: [])
         assert checks.misspelled_names(cls) == {"define_parameter": "define_parameters"}
@@ -152,6 +164,9 @@ class TestMisspelled:
             {"rate_limits": {"eu": 5}, "rate_limit": 5},  # the real one is set too
             {"ratelimit": lambda self: 5},  # a method, not a setting
             {"names": ["a"], "configs": {}, "descriptions": []},
+            {"record": 1, "enable": True, "rate": 5},  # one word of a setting
+            {"enable_audit": True, "record_owner": "x", "rate_per_region": {}},
+            {"get_all": lambda self: [], "on_record": lambda self: None},  # helper methods
         ],
     )
     def test_names_of_the_authors_own(self, names: Dict[str, Any]) -> None:
