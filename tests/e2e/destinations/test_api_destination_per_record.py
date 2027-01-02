@@ -182,10 +182,12 @@ class TestPerRecordDelivery:
         assert all(set(r["body"]) == {"id", "name"} for r in received), received
 
     def test_what_a_body_function_sends_counts_for_duplicates(self, manager, run_key):
-        def sent(part: str) -> List[Dict[str, Any]]:
+        def sent(part: str, identity: str = "") -> List[Any]:
             before = len(_items(run_key)["received"])
             stats = _run_and_wait(
-                manager, {"run": run_key, "part": part}, "e2e_api_body_dedup_test"
+                manager,
+                {"run": run_key, "part": part, "identity": identity},
+                "e2e_api_body_dedup_test",
             )
             assert stats["state"] == ("failed" if part == "nope" else "completed"), stats
             return [r["body"] for r in _items(run_key)["received"][before:]]
@@ -194,6 +196,11 @@ class TestPerRecordDelivery:
         assert [set(body) for body in sent("name")] == [{"name"}] * 10  # another part is new
         assert sent("id") == []  # the same again is not
         assert sent("nope") == []  # no such field: the job fails with nothing sent
+        assert (sent(""), sent("")) == ([None] * 10, [])  # a request without a body is one too
+
+        # dedup_identity says what the place is, whatever the body holds.
+        assert len(sent("id", identity=run_key)) == 10
+        assert sent("name", identity=run_key) == []
 
 
 class TestPerRecordConcurrency:

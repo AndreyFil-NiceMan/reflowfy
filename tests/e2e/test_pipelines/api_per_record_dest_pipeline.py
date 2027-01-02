@@ -163,7 +163,8 @@ class ApiBodyDedupParams(RuntimeParams, total=False):
     """Parameters for :class:`E2EApiBodyDedupPipeline`."""
 
     run: Annotated[Required[str], Param("Key the mock server files this run's requests under")]
-    part: Annotated[Required[str], Param("The field of each record that is sent")]
+    part: Annotated[Required[str], Param("The field of each record that is sent; '': no body")]
+    identity: Annotated[NotRequired[str], Param("The destination's dedup_identity", default="")]
 
 
 class E2EApiBodyDedupPipeline(AbstractPipeline[ApiBodyDedupParams]):
@@ -191,5 +192,6 @@ class E2EApiBodyDedupPipeline(AbstractPipeline[ApiBodyDedupParams]):
             auth_type="bearer",
             auth_token="test-webhook-token",
             per_record=True,
-            body=lambda record: {part: record[part]},
+            body=lambda record: {part: record[part]} if part else None,
+            dedup_identity=runtime_params.get("identity") or None,
         )
