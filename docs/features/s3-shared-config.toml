@@ -1,0 +1,16 @@
+feature = "S3 destinations with the same botocore Config share one client"
+no_plan = "a bug fix: a worker opened a second S3 client when the author passed config="
+
+[[cover]]
+what = """Destinations that are given the same botocore Config share one client and one health check from
+the first job on, and the author's Config is left as it was: boto3 wrote its defaults into it, which
+changed the key the connection is kept under."""
+crosses = "nothing"
+source = ["reflowfy/destinations/s3.py"]
+unit = [
+    "tests/unit/test_s3_destination.py::test_destinations_with_the_same_config_of_the_author_share_one_client",
+]
+e2e = ["tests/e2e/destinations/test_s3_destination.py::test_an_object_per_record_at_its_own_key"]
+
+[cover.observability]
+none = "a bug fix without a new outcome: pool_connection_created already logs each client that is opened"
