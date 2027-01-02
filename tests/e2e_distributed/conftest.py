@@ -63,7 +63,8 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
         "exclusive_manager: restarts the manager or changes state every run shares"
-        " (ClickHouse, the history sync's watermarks): runs alone, never beside another",
+        " (ClickHouse, the history sync's watermarks), or counts what its own kill does:"
+        " runs alone, never beside another",
     )
     config.addinivalue_line("markers", "slow: takes more than ~2 minutes")
     config.addinivalue_line("markers", "needs_es: needs Elasticsearch (E2E_DIST_ES=1)")
