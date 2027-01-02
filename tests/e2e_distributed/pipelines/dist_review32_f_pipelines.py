@@ -37,6 +37,7 @@ from reflowfy import (
     BaseDestination,
     Param,
     PermanentDestinationError,
+    RecordDestination,
     RetryConfig,
     RuntimeParams,
     SkipRecord,
@@ -47,7 +48,17 @@ from reflowfy import (
     mock_source,
     transformation,
 )
-from tests.e2e.test_pipelines.each_record import each_record
+
+
+@destination("each_review32_f", per_record=True)
+def _to_one(record: Any, runtime_params: Any, *, one: BaseDestination) -> BaseDestination:
+    return one
+
+
+def each_record(one: BaseDestination) -> RecordDestination:
+    """As tests/e2e/test_pipelines/each_record.py, which the project this file is copied to lacks."""
+    return _to_one(one=one)
+
 
 SINK = "http://e2e-sink:8080"
 NO_RETRY = RetryConfig(max_attempts=1)

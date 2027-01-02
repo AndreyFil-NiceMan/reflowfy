@@ -226,7 +226,7 @@ class TestRetryAfterCancel:
 
 
 class TestRouting:
-    def test_skips_by_reason_and_by_error_and_a_destination_per_record(
+    def test_skips_by_reason_and_by_error_and_a_body_per_record(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
         execution = manager.run("dist_cov_c_route", params(total=20, per_job=20, scenario="route"))
@@ -236,7 +236,7 @@ class TestRouting:
         assert_exactly_once(sink, channel, [i for i in ids(20) if i not in skipped])
         (stats,) = _job_stats(manager, execution)
         assert stats["record_skip_reasons"] == {"multiple of five": 4, "KeyError": 2}
-        assert stats["destinations"] == 14
+        assert stats["destinations"] == 1  # the records differ in the body alone
 
     def test_every_record_skipped_sends_nothing(
         self, manager: Manager, sink: Sink, channel: str, params: Params

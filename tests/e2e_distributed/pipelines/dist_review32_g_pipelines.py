@@ -25,8 +25,10 @@ from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
+    BaseDestination,
     Param,
     PushPipeline,
+    RecordDestination,
     RetryConfig,
     RuntimeParams,
     api_destination,
@@ -35,7 +37,17 @@ from reflowfy import (
     start_pipeline,
     transformation,
 )
-from tests.e2e.test_pipelines.each_record import each_record
+
+
+@destination("each_review32_g", per_record=True)
+def _to_one(record: Any, runtime_params: Any, *, one: BaseDestination) -> BaseDestination:
+    return one
+
+
+def each_record(one: BaseDestination) -> RecordDestination:
+    """As tests/e2e/test_pipelines/each_record.py, which the project this file is copied to lacks."""
+    return _to_one(one=one)
+
 
 SINK = "http://e2e-sink:8080"
 QUICK_RETRY = RetryConfig(max_attempts=2, min_wait_seconds=0.1, max_wait_seconds=0.5, multiplier=1)

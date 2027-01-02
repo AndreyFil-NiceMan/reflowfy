@@ -295,15 +295,15 @@ def _route_choice(record: Dict[str, Any], params: Any) -> Any:
             raise SkipRecord("multiple of five", extra={"record_id": i})
         if i % 7 == 0:
             raise KeyError("no route")
-        return _ingest(params, run, [record])  # its own body: a destination per record
+        return _ingest(params, run, [record])  # one destination: only the body differs
     if mode == "fails":
         if i == 2:
             raise KeyError("no route")
-        return _per_record(params, run)
+        return _record_request(params, run)
     if mode == "bad_return":
         return "not a destination"
     if mode == "returns_fan_out":
-        return fan_out(_per_record(params, run), _per_record(params, f"{run}-copy"))
+        return fan_out(_record_request(params, run), _record_request(params, f"{run}-copy"))
     if mode == "returns_router":
         return dist_cov_c_router_skip()
     raise ValueError(f"unknown scenario {mode!r}")

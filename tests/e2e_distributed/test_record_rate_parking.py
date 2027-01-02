@@ -107,7 +107,8 @@ class TestSlicesKeepTheRate:
         assert (stats["records_in"], stats["records_out"]) == (60, 60), stats
         # The step the first delivery ran stays on the row after the resumed ones.
         steps = [(s["name"], s["records_in"], s["records_out"]) for s in job["stats"]["steps"]]
-        assert steps == [("dist_record_rate_pass", 60, 60)], job["stats"]
+        passed = [(name, 60, 60) for name in ("dist_record_rate_pass", "each_record")]
+        assert steps == passed, job["stats"]
         assert stats["record_rate"]["parks"] == 2, stats["record_rate"]
 
     def test_a_job_of_large_records_resumes_at_its_position(
